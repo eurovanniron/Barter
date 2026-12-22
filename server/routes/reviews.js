@@ -17,7 +17,7 @@ async function handleCreateReview(req, res) {
   }
 
   const db = getDb();
-  const barter = db.prepare('SELECT * FROM barter_requests WHERE id = ?').get(barterId);
+  const barter = await db.get('SELECT * FROM barter_requests WHERE id = ?', [barterId]);
   if (!barter) throw new HttpError(404, 'Barter not found.');
   if (barter.status !== 'completed') {
     throw new HttpError(400, 'You can only review completed barters.');
@@ -35,16 +35,16 @@ async function handleCreateReview(req, res) {
     ? barter.requested_skill
     : (barter.mode === 'direct' ? barter.offered_skill : barter.requested_skill);
 
-  const existing = db.prepare('SELECT id FROM reviews WHERE barter_id = ? AND reviewer_id = ?').get(barterId, meId);
+  const existing = await db.get('SELECT id FROM reviews WHERE barter_id = ? AND reviewer_id = ?', [barterId, meId]);
   if (existing) throw new HttpError(409, 'You already reviewed this barter session.');
 
-  const info = db.prepare(`
-    INSERT INTO reviews (barter_id, reviewer_id, reviewee_id, rating, skill_tag, comment)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(barterId, meId, revieweeId, rating, skillTag, comment);
+  const info = await db.run(
+    'INSERT INTO reviews (barter_id, reviewer_id, reviewee_id, rating, skill_tag, comment) VALUES (?, ?, ?, ?, ?, ?)',
+    [barterId, meId, revieweeId, rating, skillTag, comment]
+  );
 
-  const reviewer = db.prepare('SELECT full_name FROM users WHERE id = ?').get(meId);
-  createNotification(db, {
+  const reviewer = await db.get('SELECT full_name FROM users WHERE id = ?', [meId]);
+  await createNotification(db, {
     userId: revieweeId,
     type: 'review',
     title: `New ${rating}★ Review from ${reviewer.full_name}`,

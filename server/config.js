@@ -66,6 +66,8 @@ const config = {
   // Cloud hosts (Render, Koyeb, Railway, Docker) require binding to 0.0.0.0
   host: process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1'),
   dbPath: resolveDbPath(),
+  tursoUrl: (process.env.TURSO_DATABASE_URL || '').trim(),
+  tursoAuthToken: (process.env.TURSO_AUTH_TOKEN || '').trim(),
   jwtSecret: resolveJwtSecret(),
   seedDemoData: process.env.SEED_DEMO_DATA !== 'false',
   tokenTtlSeconds: 60 * 60 * 24 * 7, // 7 days

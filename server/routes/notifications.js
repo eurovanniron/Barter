@@ -4,15 +4,16 @@ const { getDb } = require('../db/connection');
 const { HttpError, sendJson } = require('../utils/http');
 const { parsePositiveInt } = require('../utils/validate');
 
-function handleListNotifications(req, res) {
+async function handleListNotifications(req, res) {
   const db = getDb();
-  const rows = db.prepare(`
-    SELECT id, type, title, body, link, is_read, created_at
-    FROM notifications
-    WHERE user_id = ?
-    ORDER BY id DESC
-    LIMIT 30
-  `).all(req.authUserId);
+  const rows = await db.all(
+    `SELECT id, type, title, body, link, is_read, created_at
+     FROM notifications
+     WHERE user_id = ?
+     ORDER BY id DESC
+     LIMIT 30`,
+    [req.authUserId]
+  );
 
   sendJson(res, 200, {
     notifications: rows.map((r) => ({
@@ -27,17 +28,17 @@ function handleListNotifications(req, res) {
   });
 }
 
-function handleMarkNotificationRead(req, res, notifIdParam) {
+async function handleMarkNotificationRead(req, res, notifIdParam) {
   const notifId = parsePositiveInt(notifIdParam);
   if (!notifId) throw new HttpError(400, 'Invalid notification ID.');
   const db = getDb();
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(notifId, req.authUserId);
+  await db.run('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [notifId, req.authUserId]);
   sendJson(res, 200, { ok: true });
 }
 
-function handleMarkAllRead(req, res) {
+async function handleMarkAllRead(req, res) {
   const db = getDb();
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0').run(req.authUserId);
+  await db.run('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0', [req.authUserId]);
   sendJson(res, 200, { ok: true });
 }
 

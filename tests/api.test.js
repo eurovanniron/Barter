@@ -2,9 +2,12 @@
 
 process.env.NODE_ENV = 'test';
 
+const http = require('node:http');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
 const { createDatabase, setDb, closeDb } = require('../server/db/connection');
+const { normalizeTursoBaseUrl } = require('../server/db/turso');
 const { seedDatabase } = require('../server/db/seed');
 const { createAppServer } = require('../server/app');
 const events = require('../server/utils/events');
@@ -27,10 +30,139 @@ async function req(path, { method = 'GET', body, token } = {}) {
   return { status: res.status, headers: res.headers, data };
 }
 
+/**
+ * Authentic in-process mock Turso Hrana HTTP v2 (/v2/pipeline) server
+ * with Bearer auth validation, tagged value encoding/decoding, and baton rotation.
+ */
+function createMockTursoServer(expectedToken) {
+  const rawDb = new DatabaseSync(':memory:');
+  let activeBaton = null;
+  let batonSeq = 0;
+
+  function decodeArg(arg) {
+    if (!arg || arg.type === 'null') return null;
+    if (arg.type === 'integer') return Number(arg.value);
+    if (arg.type === 'float') return Number(arg.value);
+    if (arg.type === 'text') return String(arg.value);
+    if (arg.type === 'blob') return Buffer.from(arg.base64 || '', 'base64');
+    return null;
+  }
+
+  function encodeCell(val) {
+    if (val === null || val === undefined) return { type: 'null' };
+    if (typeof val === 'number') {
+      return Number.isInteger(val) ? { type: 'integer', value: String(val) } : { type: 'float', value: val };
+    }
+    if (typeof val === 'bigint') return { type: 'integer', value: val.toString() };
+    if (Buffer.isBuffer(val) || val instanceof Uint8Array) {
+      return { type: 'blob', base64: Buffer.from(val).toString('base64') };
+    }
+    return { type: 'text', value: String(val) };
+  }
+
+  const srv = http.createServer((rq, rs) => {
+    if (rq.method !== 'POST' || rq.url !== '/v2/pipeline') {
+      rs.writeHead(404);
+      rs.end('Not found');
+      return;
+    }
+    if (rq.headers.authorization !== `Bearer ${expectedToken}`) {
+      rs.writeHead(401, { 'Content-Type': 'text/plain' });
+      rs.end('Unauthorized');
+      return;
+    }
+
+    const chunks = [];
+    rq.on('data', (c) => chunks.push(c));
+    rq.on('end', () => {
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (payload.baton !== null && payload.baton !== undefined) {
+        if (payload.baton !== activeBaton) {
+          rs.writeHead(400, { 'Content-Type': 'text/plain' });
+          rs.end('Invalid baton');
+          return;
+        }
+      }
+
+      const results = [];
+      let closed = false;
+
+      for (const item of payload.requests || []) {
+        if (item.type === 'close') {
+          closed = true;
+          results.push({ type: 'ok', response: { type: 'close' } });
+          continue;
+        }
+        if (item.type === 'execute') {
+          const sql = item.stmt.sql;
+          const args = (item.stmt.args || []).map(decodeArg);
+          try {
+            const stmt = rawDb.prepare(sql);
+            const isQuery = /^\s*(SELECT|PRAGMA\s+\w+\s*$|WITH|EXPLAIN)/i.test(sql) || /\bRETURNING\b/i.test(sql);
+            if (isQuery && !/^\s*PRAGMA\s+\w+\s*=/i.test(sql)) {
+              const rows = stmt.all(...args);
+              const colNames = rows.length ? Object.keys(rows[0]) : [];
+              results.push({
+                type: 'ok',
+                response: {
+                  type: 'execute',
+                  result: {
+                    cols: colNames.map((name) => ({ name })),
+                    rows: rows.map((r) => colNames.map((c) => encodeCell(r[c]))),
+                    affected_row_count: 0,
+                    last_insert_rowid: null,
+                  },
+                },
+              });
+            } else {
+              const info = stmt.run(...args);
+              results.push({
+                type: 'ok',
+                response: {
+                  type: 'execute',
+                  result: {
+                    cols: [],
+                    rows: [],
+                    affected_row_count: Number(info.changes || 0),
+                    last_insert_rowid: info.lastInsertRowid ? String(info.lastInsertRowid) : null,
+                  },
+                },
+              });
+            }
+          } catch (err) {
+            results.push({
+              type: 'error',
+              error: { message: err.message, code: 'SQL_ERROR' },
+            });
+          }
+        }
+      }
+
+      if (closed) {
+        activeBaton = null;
+      } else {
+        activeBaton = `baton-${++batonSeq}`;
+      }
+
+      rs.writeHead(200, { 'Content-Type': 'application/json' });
+      rs.end(JSON.stringify({ baton: activeBaton, base_url: null, results }));
+    });
+  });
+
+  return {
+    server: srv,
+    rawDb,
+    close: async () => {
+      await new Promise((resolve) => srv.close(resolve));
+      rawDb.close();
+    },
+  };
+}
+
 test.before(async () => {
-  const db = createDatabase(':memory:');
+  const db = await createDatabase({ dbPath: ':memory:', tursoUrl: '', tursoAuthToken: '' });
   setDb(db);
-  seedDatabase(db);
+  await seedDatabase(db);
   server = createAppServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
@@ -47,6 +179,7 @@ test('Health, public stats, SPA shell, and legacy HTML redirects work', async ()
   const health = await req('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.status, 'ok');
+  assert.equal(health.data.database, 'sqlite');
 
   const stats = await req('/api/stats');
   assert.equal(stats.status, 200);
@@ -88,14 +221,12 @@ test('Auth: register, login, profile update, password change, and demo login', a
   assert.equal(reg.data.user.credits, 3);
   assert.deepEqual(reg.data.user.teachSkills, ['React', 'JavaScript']);
 
-  // Duplicate email rejected
   const dup = await req('/api/auth/register', {
     method: 'POST',
     body: { fullName: 'Dup', email: 'ayesha@sust.edu', password: 'password123' },
   });
   assert.equal(dup.status, 409);
 
-  // Login works
   const login = await req('/api/auth/login', {
     method: 'POST',
     body: { email: 'ayesha@sust.edu', password: 'password123' },
@@ -103,7 +234,6 @@ test('Auth: register, login, profile update, password change, and demo login', a
   assert.equal(login.status, 200);
   const token = login.data.token;
 
-  // Profile update
   const upd = await req('/api/users/me', {
     method: 'PUT',
     token,
@@ -116,7 +246,6 @@ test('Auth: register, login, profile update, password change, and demo login', a
   assert.equal(upd.data.user.bio, 'Excited to swap React for UI/UX design!');
   assert.equal(upd.data.user.teachSkills.length, 3);
 
-  // Smart matching ranks mutual matches (Rahim teaches Figma and wants React!)
   const matches = await req('/api/users/matches?mutual=true', { token });
   assert.equal(matches.status, 200);
   assert.ok(matches.data.peers.length >= 1);
@@ -126,7 +255,6 @@ test('Auth: register, login, profile update, password change, and demo login', a
   assert.ok(rahimMatch.match.theyTeachMe.includes('Figma'));
   assert.ok(rahimMatch.match.iTeachThem.includes('React'));
 
-  // Demo login works
   const demo = await req('/api/auth/demo', { method: 'POST' });
   assert.equal(demo.status, 200);
   assert.equal(demo.data.user.email, 'rahim@buet.ac.bd');
@@ -144,7 +272,6 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
   const rahimId = rahim.data.user.id;
   const startCredits = ayesha.data.user.credits;
 
-  // 1) Propose credit barter (2 hours = 2 credits escrowed)
   const creditBarter = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
@@ -161,7 +288,6 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
   const afterEscrow = await req('/api/auth/me', { token: ayeshaToken });
   assert.equal(afterEscrow.data.user.credits, startCredits - 2);
 
-  // Decline refunds escrowed credits
   const declined = await req(`/api/barters/${creditBarter.data.barter.id}`, {
     method: 'PATCH',
     token: rahimToken,
@@ -173,7 +299,6 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
   const afterRefund = await req('/api/auth/me', { token: ayeshaToken });
   assert.equal(afterRefund.data.user.credits, startCredits);
 
-  // 2) Direct 1-to-1 barter: propose -> accept -> complete -> review
   const direct = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
@@ -205,11 +330,9 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
   assert.equal(completed.status, 200);
   assert.equal(completed.data.barter.status, 'completed');
 
-  // Both peers earn +1 bonus Barter Credit for completing a direct swap
   const ayeshaPost = await req('/api/auth/me', { token: ayeshaToken });
   assert.equal(ayeshaPost.data.user.credits, startCredits + 1);
 
-  // Submit review
   const review = await req('/api/reviews', {
     method: 'POST',
     token: ayeshaToken,
@@ -217,7 +340,6 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
   });
   assert.equal(review.status, 201);
 
-  // Duplicate review prevented
   const dupReview = await req('/api/reviews', {
     method: 'POST',
     token: ayeshaToken,
@@ -235,7 +357,6 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   const ayeshaToken = ayesha.data.token;
   const rahimToken = rahim.data.token;
 
-  // Post a competition & bookmark it
   const comp = await req('/api/competitions', {
     method: 'POST',
     token: rahimToken,
@@ -258,7 +379,6 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   assert.equal(bm.status, 200);
   assert.equal(bm.data.bookmarked, true);
 
-  // Create a team linked to that competition
   const team = await req('/api/teams', {
     method: 'POST',
     token: rahimToken,
@@ -275,7 +395,6 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   assert.equal(team.status, 201);
   const teamId = team.data.team.id;
 
-  // Ayesha applies to Rahim's team
   const apply = await req(`/api/teams/${teamId}/apply`, {
     method: 'POST',
     token: ayeshaToken,
@@ -283,7 +402,6 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   });
   assert.equal(apply.status, 201);
 
-  // Rahim sees pending application and approves it
   const myTeams = await req('/api/teams?mine=true', { token: rahimToken });
   const greenPulse = myTeams.data.teams.find((t) => t.id === teamId);
   assert.equal(greenPulse.applications.length, 1);
@@ -296,7 +414,6 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   assert.equal(approve.status, 200);
   assert.equal(approve.data.decision, 'approved');
 
-  // Chat between Ayesha & Rahim
   const conv = await req('/api/chat/conversations', {
     method: 'POST',
     token: ayeshaToken,
@@ -316,7 +433,6 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   assert.equal(msgs.status, 200);
   assert.ok(msgs.data.messages.some((m) => m.text === 'Hey Rahim, excited to join GreenPulse!'));
 
-  // Notifications exist for Ayesha (approved to team) and mark-all-read works
   const notifs = await req('/api/notifications', { token: ayeshaToken });
   assert.equal(notifs.status, 200);
   assert.ok(notifs.data.notifications.some((n) => n.title.includes('GreenPulse')));
@@ -334,7 +450,6 @@ test('Security & Edge Cases: duplicate pending barter, double-complete, schedule
   const ayeshaToken = ayesha.data.token;
   const rahimToken = rahim.data.token;
 
-  // 1) Duplicate pending barter prevented
   const first = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
@@ -348,7 +463,6 @@ test('Security & Edge Cases: duplicate pending barter, double-complete, schedule
   });
   assert.equal(dup.status, 409);
 
-  // 2) Accept -> Schedule update -> Complete -> Double-complete rejected (409)
   const bid = first.data.barter.id;
   await req(`/api/barters/${bid}`, { method: 'PATCH', token: rahimToken, body: { action: 'accept' } });
 
@@ -365,7 +479,6 @@ test('Security & Edge Cases: duplicate pending barter, double-complete, schedule
   const comp2 = await req(`/api/barters/${bid}`, { method: 'PATCH', token: rahimToken, body: { action: 'complete' } });
   assert.equal(comp2.status, 409);
 
-  // 3) Team close & reopen + reject unauthorized competition delete
   const team = await req('/api/teams', {
     method: 'POST',
     token: rahimToken,
@@ -388,7 +501,6 @@ test('Security & Edge Cases: duplicate pending barter, double-complete, schedule
   const reopened = await req(`/api/teams/${tid}`, { method: 'PATCH', token: rahimToken, body: { status: 'open' } });
   assert.equal(reopened.status, 200);
 
-  // 4) Competition delete (403 for non-creator, 200 for creator)
   const newComp = await req('/api/competitions', {
     method: 'POST',
     token: rahimToken,
@@ -400,7 +512,115 @@ test('Security & Edge Cases: duplicate pending barter, double-complete, schedule
   const delOk = await req(`/api/competitions/${cid}`, { method: 'DELETE', token: rahimToken });
   assert.equal(delOk.status, 200);
 
-  // 5) Malformed URI path returns clean 400 (not 500 crash)
   const badUri = await req('/%E0%A4%A');
   assert.equal(badUri.status, 400);
+});
+
+test('Turso Cloud SQLite (Hrana HTTP v2) end-to-end: auth, seed, transactions, rollback & FK cascade', async () => {
+  assert.equal(normalizeTursoBaseUrl('libsql://barter-khaled.turso.io/'), 'https://barter-khaled.turso.io');
+
+  const mock = createMockTursoServer('secret-turso-token');
+  await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
+  const tursoPort = mock.server.address().port;
+  const tursoUrl = `http://127.0.0.1:${tursoPort}`;
+
+  // Reject wrong auth token cleanly
+  await assert.rejects(
+    createDatabase({ tursoUrl, tursoAuthToken: 'wrong-token' }),
+    /Turso HTTP 401/
+  );
+
+  // Switch active DB to TursoClient backed by mock Hrana HTTP v2 server
+  const tursoDb = await createDatabase({ tursoUrl, tursoAuthToken: 'secret-turso-token' });
+  assert.equal(tursoDb.mode, 'turso');
+  setDb(tursoDb);
+
+  const seeded = await seedDatabase(tursoDb);
+  assert.equal(seeded, true);
+  // Idempotent second seed call returns false
+  assert.equal(await seedDatabase(tursoDb), false);
+
+  // Health reports "turso"
+  const health = await req('/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.data.database, 'turso');
+
+  // Register new user through Turso transaction + welcome credit ledger
+  const reg = await req('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Khaled Turso',
+      email: 'khaled@nu.ac.bd',
+      password: 'password123',
+      university: 'National University (NU)',
+      teachSkills: ['Node.js', 'Figma'],
+      learnSkills: ['Python', 'React'],
+    },
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.user.credits, 3);
+  const khaledToken = reg.data.token;
+
+  const rahim = await req('/api/auth/demo', { method: 'POST' });
+  assert.equal(rahim.status, 200);
+  const rahimToken = rahim.data.token;
+  const rahimId = rahim.data.user.id;
+
+  // Insufficient credits triggers transaction rollback cleanly (credits unchanged at 3)
+  const tooExpensive = await req('/api/barters', {
+    method: 'POST',
+    token: khaledToken,
+    body: {
+      recipientId: rahimId,
+      mode: 'credits',
+      requestedSkill: 'Photoshop',
+      hours: 5,
+    },
+  });
+  assert.equal(tooExpensive.status, 400);
+  const afterFail = await req('/api/auth/me', { token: khaledToken });
+  assert.equal(afterFail.data.user.credits, 3);
+
+  // Valid credit barter escrow -> accept -> complete transfers credits atomically over Hrana baton stream
+  const creditBarter = await req('/api/barters', {
+    method: 'POST',
+    token: khaledToken,
+    body: {
+      recipientId: rahimId,
+      mode: 'credits',
+      requestedSkill: 'Photoshop',
+      hours: 2,
+    },
+  });
+  assert.equal(creditBarter.status, 201);
+  const bid = creditBarter.data.barter.id;
+
+  assert.equal((await req('/api/auth/me', { token: khaledToken })).data.user.credits, 1);
+
+  const accepted = await req(`/api/barters/${bid}`, {
+    method: 'PATCH',
+    token: rahimToken,
+    body: { action: 'accept' },
+  });
+  assert.equal(accepted.status, 200);
+
+  const completed = await req(`/api/barters/${bid}`, {
+    method: 'PATCH',
+    token: khaledToken,
+    body: { action: 'complete' },
+  });
+  assert.equal(completed.status, 200);
+  assert.equal((await req('/api/auth/me', { token: rahimToken })).data.user.credits, rahim.data.user.credits + 2);
+
+  // Account delete enforces PRAGMA foreign_keys = ON cascade over HTTP
+  const delAcct = await req('/api/auth/account', {
+    method: 'DELETE',
+    token: khaledToken,
+    body: { password: 'password123' },
+  });
+  assert.equal(delAcct.status, 200);
+  const meAfterDel = await req('/api/auth/me', { token: khaledToken });
+  assert.equal(meAfterDel.status, 401);
+
+  await mock.close();
 });

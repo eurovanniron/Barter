@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./config');
-const { getDb } = require('./db/connection');
+const { initDb, getDb } = require('./db/connection');
 const { verifyToken } = require('./utils/crypto');
 const { HttpError, sendJson, parseCookies } = require('./utils/http');
 const rateLimit = require('./utils/rateLimit');
@@ -47,7 +47,7 @@ const LEGACY_REDIRECTS = {
   '/competitions.html': '/competitions',
 };
 
-function extractAuthUserId(req) {
+async function extractAuthUserId(req) {
   let token = null;
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -63,7 +63,7 @@ function extractAuthUserId(req) {
 
   // Confirm user still exists
   const db = getDb();
-  const exists = db.prepare('SELECT id FROM users WHERE id = ?').get(payload.userId);
+  const exists = await db.get('SELECT id FROM users WHERE id = ?', [payload.userId]);
   return exists ? Number(exists.id) : null;
 }
 
@@ -99,13 +99,19 @@ function serveStaticFile(res, filePath) {
 }
 
 async function handleApiRequest(req, res, url) {
+  await initDb();
   const method = req.method.toUpperCase();
   const pathname = url.pathname;
-  req.authUserId = extractAuthUserId(req);
+  req.authUserId = await extractAuthUserId(req);
 
   // Health & public stats
   if (method === 'GET' && pathname === '/api/health') {
-    return sendJson(res, 200, { status: 'ok', service: 'barter', timestamp: new Date().toISOString() });
+    return sendJson(res, 200, {
+      status: 'ok',
+      service: 'barter',
+      database: getDb().mode,
+      timestamp: new Date().toISOString(),
+    });
   }
   if (method === 'GET' && pathname === '/api/stats') {
     return userRoutes.handlePublicStats(req, res);

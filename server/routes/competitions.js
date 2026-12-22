@@ -4,7 +4,7 @@ const { getDb } = require('../db/connection');
 const { HttpError, sendJson, readJsonBody } = require('../utils/http');
 const { cleanString, normalizeSkillList, parsePositiveInt, safeJsonParse } = require('../utils/validate');
 
-function handleListCompetitions(req, res, url) {
+async function handleListCompetitions(req, res, url) {
   const db = getDb();
   const category = (url.searchParams.get('category') || '').trim();
   const q = (url.searchParams.get('q') || '').trim().toLowerCase();
@@ -27,12 +27,13 @@ function handleListCompetitions(req, res, url) {
   }
   sql += ' ORDER BY c.deadline ASC, c.id DESC';
 
-  const rows = db.prepare(sql).all(...params);
-  const myBookmarks = new Set(
+  const [rows, bookmarkRows] = await Promise.all([
+    db.all(sql, params),
     req.authUserId
-      ? db.prepare('SELECT competition_id FROM competition_bookmarks WHERE user_id = ?').all(req.authUserId).map((r) => Number(r.competition_id))
-      : []
-  );
+      ? db.all('SELECT competition_id FROM competition_bookmarks WHERE user_id = ?', [req.authUserId])
+      : Promise.resolve([]),
+  ]);
+  const myBookmarks = new Set(bookmarkRows.map((r) => Number(r.competition_id)));
 
   let competitions = rows.map((r) => ({
     id: Number(r.id),
@@ -92,24 +93,25 @@ async function handleCreateCompetition(req, res) {
   if (!deadline) throw new HttpError(400, 'Registration deadline is required.');
 
   const db = getDb();
-  const info = db.prepare(`
-    INSERT INTO competitions (
+  const info = await db.run(
+    `INSERT INTO competitions (
       title, organizer, category, description, prize, location, deadline,
       event_date, max_team_size, tags, external_url, created_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    title,
-    organizer,
-    category,
-    description,
-    prize,
-    location,
-    deadline,
-    eventDate,
-    maxTeamSize,
-    JSON.stringify(tags),
-    externalUrl,
-    req.authUserId
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      title,
+      organizer,
+      category,
+      description,
+      prize,
+      location,
+      deadline,
+      eventDate,
+      maxTeamSize,
+      JSON.stringify(tags),
+      externalUrl,
+      req.authUserId,
+    ]
   );
 
   sendJson(res, 201, {
@@ -118,33 +120,39 @@ async function handleCreateCompetition(req, res) {
   });
 }
 
-function handleToggleBookmark(req, res, compIdParam) {
+async function handleToggleBookmark(req, res, compIdParam) {
   const compId = parsePositiveInt(compIdParam);
   if (!compId) throw new HttpError(400, 'Invalid competition ID.');
   const db = getDb();
-  const comp = db.prepare('SELECT id FROM competitions WHERE id = ?').get(compId);
+  const comp = await db.get('SELECT id FROM competitions WHERE id = ?', [compId]);
   if (!comp) throw new HttpError(404, 'Competition not found.');
 
-  const existing = db.prepare('SELECT 1 FROM competition_bookmarks WHERE user_id = ? AND competition_id = ?').get(req.authUserId, compId);
+  const existing = await db.get('SELECT 1 FROM competition_bookmarks WHERE user_id = ? AND competition_id = ?', [
+    req.authUserId,
+    compId,
+  ]);
   if (existing) {
-    db.prepare('DELETE FROM competition_bookmarks WHERE user_id = ? AND competition_id = ?').run(req.authUserId, compId);
+    await db.run('DELETE FROM competition_bookmarks WHERE user_id = ? AND competition_id = ?', [
+      req.authUserId,
+      compId,
+    ]);
     sendJson(res, 200, { bookmarked: false });
   } else {
-    db.prepare('INSERT INTO competition_bookmarks (user_id, competition_id) VALUES (?, ?)').run(req.authUserId, compId);
+    await db.run('INSERT INTO competition_bookmarks (user_id, competition_id) VALUES (?, ?)', [req.authUserId, compId]);
     sendJson(res, 200, { bookmarked: true });
   }
 }
 
-function handleDeleteCompetition(req, res, compIdParam) {
+async function handleDeleteCompetition(req, res, compIdParam) {
   const compId = parsePositiveInt(compIdParam);
   if (!compId) throw new HttpError(400, 'Invalid competition ID.');
   const db = getDb();
-  const comp = db.prepare('SELECT id, created_by FROM competitions WHERE id = ?').get(compId);
+  const comp = await db.get('SELECT id, created_by FROM competitions WHERE id = ?', [compId]);
   if (!comp) throw new HttpError(404, 'Competition not found.');
   if (Number(comp.created_by) !== Number(req.authUserId)) {
     throw new HttpError(403, 'Only the person who posted this competition can delete it.');
   }
-  db.prepare('DELETE FROM competitions WHERE id = ?').run(compId);
+  await db.run('DELETE FROM competitions WHERE id = ?', [compId]);
   sendJson(res, 200, { ok: true, message: 'Competition deleted.' });
 }
 

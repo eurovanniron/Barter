@@ -5,20 +5,19 @@ const { HttpError, sendJson, readJsonBody } = require('../utils/http');
 const { cleanString, normalizeSkillList, parsePositiveInt } = require('../utils/validate');
 const { serializeUser, computeSkillMatch } = require('../utils/users');
 
-function handlePublicStats(req, res) {
+async function handlePublicStats(req, res) {
   const db = getDb();
-  const usersCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM users').get()?.cnt || 0);
-  const swapsCount = Number(
-    db.prepare("SELECT COUNT(*) AS cnt FROM barter_requests WHERE status IN ('accepted', 'completed')").get()?.cnt || 0
-  );
-  const teamsCount = Number(db.prepare("SELECT COUNT(*) AS cnt FROM teams WHERE is_public = 1").get()?.cnt || 0);
-  const competitionsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM competitions').get()?.cnt || 0);
+  const [usersRow, swapsRow, teamsRow, compsRow, featuredRows, allUsers] = await Promise.all([
+    db.get('SELECT COUNT(*) AS cnt FROM users'),
+    db.get("SELECT COUNT(*) AS cnt FROM barter_requests WHERE status IN ('accepted', 'completed')"),
+    db.get('SELECT COUNT(*) AS cnt FROM teams WHERE is_public = 1'),
+    db.get('SELECT COUNT(*) AS cnt FROM competitions'),
+    db.all('SELECT * FROM users ORDER BY id ASC LIMIT 8'),
+    db.all('SELECT teach_skills, learn_skills FROM users'),
+  ]);
 
-  const featuredRows = db.prepare('SELECT * FROM users ORDER BY id ASC LIMIT 8').all();
-  const featuredPeers = featuredRows.map((row) => serializeUser(db, row));
+  const featuredPeers = await Promise.all(featuredRows.map((row) => serializeUser(db, row)));
 
-  // Count distinct skills & top skills
-  const allUsers = db.prepare('SELECT teach_skills, learn_skills FROM users').all();
   const skillSet = new Set();
   const teachCounts = new Map();
   for (const row of allUsers) {
@@ -37,22 +36,55 @@ function handlePublicStats(req, res) {
 
   sendJson(res, 200, {
     stats: {
-      students: usersCount,
+      students: Number(usersRow?.cnt || 0),
       skillsListed: skillSet.size,
-      activeSwaps: swapsCount,
-      openTeams: teamsCount,
-      competitions: competitionsCount,
+      activeSwaps: Number(swapsRow?.cnt || 0),
+      openTeams: Number(teamsRow?.cnt || 0),
+      competitions: Number(compsRow?.cnt || 0),
     },
     featuredPeers,
     popularSkills,
   });
 }
 
-function handleCampusPulse(req, res) {
+async function handleCampusPulse(req, res) {
   const db = getDb();
+  const [allUsers, recentBarters, recentTeams, nextCompUpcoming, totalUsersRow, openTeamsRow] = await Promise.all([
+    db.all('SELECT teach_skills, learn_skills FROM users'),
+    db.all(`
+      SELECT b.id, b.offered_skill, b.requested_skill, b.status, b.updated_at,
+        u1.full_name AS req_name, u1.university AS req_uni,
+        u2.full_name AS rec_name
+      FROM barter_requests b
+      JOIN users u1 ON u1.id = b.requester_id
+      JOIN users u2 ON u2.id = b.recipient_id
+      WHERE b.status IN ('accepted', 'completed', 'pending')
+      ORDER BY b.updated_at DESC
+      LIMIT 4
+    `),
+    db.all(`
+      SELECT t.id, t.name, t.type, t.competition_name, t.created_at, u.full_name AS leader_name
+      FROM teams t
+      JOIN users u ON u.id = t.created_by
+      WHERE t.is_public = 1
+      ORDER BY t.created_at DESC
+      LIMIT 3
+    `),
+    db.get(`
+      SELECT id, title, category, deadline, prize, location
+      FROM competitions
+      WHERE deadline >= date('now')
+      ORDER BY deadline ASC
+      LIMIT 1
+    `),
+    db.get('SELECT COUNT(*) AS cnt FROM users'),
+    db.get("SELECT COUNT(*) AS cnt FROM teams WHERE status = 'open' AND is_public = 1"),
+  ]);
 
-  // Trending skills (supply + demand weighted)
-  const allUsers = db.prepare('SELECT teach_skills, learn_skills FROM users').all();
+  const nextCompetition =
+    nextCompUpcoming ||
+    (await db.get('SELECT id, title, category, deadline, prize, location FROM competitions ORDER BY id DESC LIMIT 1'));
+
   const skillScores = new Map();
   for (const r of allUsers) {
     for (const s of JSON.parse(r.teach_skills || '[]')) {
@@ -66,28 +98,6 @@ function handleCampusPulse(req, res) {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8)
     .map(([name, weight]) => ({ name, count: Math.round(weight) }));
-
-  // Live recent campus activity (barters + teams)
-  const recentBarters = db.prepare(`
-    SELECT b.id, b.offered_skill, b.requested_skill, b.status, b.updated_at,
-      u1.full_name AS req_name, u1.university AS req_uni,
-      u2.full_name AS rec_name
-    FROM barter_requests b
-    JOIN users u1 ON u1.id = b.requester_id
-    JOIN users u2 ON u2.id = b.recipient_id
-    WHERE b.status IN ('accepted', 'completed', 'pending')
-    ORDER BY b.updated_at DESC
-    LIMIT 4
-  `).all();
-
-  const recentTeams = db.prepare(`
-    SELECT t.id, t.name, t.type, t.competition_name, t.created_at, u.full_name AS leader_name
-    FROM teams t
-    JOIN users u ON u.id = t.created_by
-    WHERE t.is_public = 1
-    ORDER BY t.created_at DESC
-    LIMIT 3
-  `).all();
 
   const feed = [
     ...recentBarters.map((b) => ({
@@ -113,17 +123,6 @@ function handleCampusPulse(req, res) {
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
     .slice(0, 5);
 
-  const nextCompetition = db.prepare(`
-    SELECT id, title, category, deadline, prize, location
-    FROM competitions
-    WHERE deadline >= date('now')
-    ORDER BY deadline ASC
-    LIMIT 1
-  `).get() || db.prepare('SELECT id, title, category, deadline, prize, location FROM competitions ORDER BY id DESC LIMIT 1').get();
-
-  const totalMembers = Number(db.prepare('SELECT COUNT(*) AS cnt FROM users').get()?.cnt || 0);
-  const totalOpenTeams = Number(db.prepare("SELECT COUNT(*) AS cnt FROM teams WHERE status = 'open' AND is_public = 1").get()?.cnt || 0);
-
   sendJson(res, 200, {
     trendingSkills,
     feed,
@@ -138,57 +137,47 @@ function handleCampusPulse(req, res) {
         }
       : null,
     summary: {
-      totalMembers,
-      totalOpenTeams,
+      totalMembers: Number(totalUsersRow?.cnt || 0),
+      totalOpenTeams: Number(openTeamsRow?.cnt || 0),
     },
   });
 }
 
-function handleGetMatches(req, res, url) {
+async function handleGetMatches(req, res, url) {
   const db = getDb();
-  const meRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.authUserId);
+  const meRow = await db.get('SELECT * FROM users WHERE id = ?', [req.authUserId]);
   if (!meRow) throw new HttpError(401, 'User not found.');
-  const me = serializeUser(db, meRow, { includeEmail: true });
+  const me = await serializeUser(db, meRow, { includeEmail: true });
 
   const search = (url.searchParams.get('q') || '').trim().toLowerCase();
   const skillFilter = (url.searchParams.get('skill') || '').trim().toLowerCase();
   const universityFilter = (url.searchParams.get('university') || '').trim().toLowerCase();
   const mutualOnly = url.searchParams.get('mutual') === 'true';
 
-  const others = db.prepare('SELECT * FROM users WHERE id != ? ORDER BY id ASC').all(req.authUserId);
+  const others = await db.all('SELECT * FROM users WHERE id != ? ORDER BY id ASC', [req.authUserId]);
 
-  let results = others.map((row) => {
-    const user = serializeUser(db, row);
-    const match = computeSkillMatch(me, user);
-    return { ...user, match };
-  });
+  let results = await Promise.all(
+    others.map(async (row) => {
+      const user = await serializeUser(db, row);
+      const match = computeSkillMatch(me, user);
+      return { ...user, match };
+    })
+  );
 
   if (search) {
     results = results.filter((u) => {
-      const hay = [
-        u.fullName,
-        u.university,
-        u.department,
-        u.bio,
-        ...u.teachSkills,
-        ...u.learnSkills,
-      ]
+      const hay = [u.fullName, u.university, u.department, u.bio, ...u.teachSkills, ...u.learnSkills]
         .join(' ')
         .toLowerCase();
       return hay.includes(search);
     });
   }
-
   if (skillFilter) {
-    results = results.filter((u) =>
-      u.teachSkills.some((s) => s.toLowerCase().includes(skillFilter))
-    );
+    results = results.filter((u) => u.teachSkills.some((s) => s.toLowerCase().includes(skillFilter)));
   }
-
   if (universityFilter) {
     results = results.filter((u) => u.university.toLowerCase().includes(universityFilter));
   }
-
   if (mutualOnly) {
     results = results.filter((u) => u.match.isMutual);
   }
@@ -198,7 +187,6 @@ function handleGetMatches(req, res, url) {
     return b.match.score - a.match.score;
   });
 
-  // Collect distinct universities and popular skills for filter dropdowns
   const universities = [...new Set(others.map((r) => r.university).filter(Boolean))].sort();
   const skillCounts = new Map();
   for (const r of others) {
@@ -217,24 +205,28 @@ function handleGetMatches(req, res, url) {
   });
 }
 
-function handleGetUserProfile(req, res, userIdParam) {
+async function handleGetUserProfile(req, res, userIdParam) {
   const userId = parsePositiveInt(userIdParam);
   if (!userId) throw new HttpError(400, 'Invalid user ID.');
   const db = getDb();
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  const row = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
   if (!row) throw new HttpError(404, 'User not found.');
 
   const isSelf = Number(userId) === Number(req.authUserId);
-  const user = serializeUser(db, row, { includeEmail: isSelf });
+  const [user, reviewRows] = await Promise.all([
+    serializeUser(db, row, { includeEmail: isSelf }),
+    db.all(
+      `SELECT r.*, u.full_name AS reviewer_name, u.avatar_url AS reviewer_avatar, u.avatar_color AS reviewer_color, u.university AS reviewer_university
+       FROM reviews r
+       JOIN users u ON u.id = r.reviewer_id
+       WHERE r.reviewee_id = ?
+       ORDER BY r.created_at DESC
+       LIMIT 20`,
+      [userId]
+    ),
+  ]);
 
-  const reviews = db.prepare(`
-    SELECT r.*, u.full_name AS reviewer_name, u.avatar_url AS reviewer_avatar, u.avatar_color AS reviewer_color, u.university AS reviewer_university
-    FROM reviews r
-    JOIN users u ON u.id = r.reviewer_id
-    WHERE r.reviewee_id = ?
-    ORDER BY r.created_at DESC
-    LIMIT 20
-  `).all(userId).map((r) => ({
+  const reviews = reviewRows.map((r) => ({
     id: Number(r.id),
     barterId: r.barter_id ? Number(r.barter_id) : null,
     rating: Number(r.rating),
@@ -252,21 +244,23 @@ function handleGetUserProfile(req, res, userIdParam) {
 
   let match = null;
   if (!isSelf && req.authUserId) {
-    const meRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.authUserId);
+    const meRow = await db.get('SELECT * FROM users WHERE id = ?', [req.authUserId]);
     if (meRow) {
-      match = computeSkillMatch(serializeUser(db, meRow), user);
+      match = computeSkillMatch(await serializeUser(db, meRow), user);
     }
   }
 
   let ledger = [];
   if (isSelf) {
-    ledger = db.prepare(`
-      SELECT id, barter_id, amount, reason, created_at
-      FROM credit_transactions
-      WHERE user_id = ?
-      ORDER BY id DESC
-      LIMIT 30
-    `).all(userId).map((tx) => ({
+    const txRows = await db.all(
+      `SELECT id, barter_id, amount, reason, created_at
+       FROM credit_transactions
+       WHERE user_id = ?
+       ORDER BY id DESC
+       LIMIT 30`,
+      [userId]
+    );
+    ledger = txRows.map((tx) => ({
       id: Number(tx.id),
       barterId: tx.barter_id ? Number(tx.barter_id) : null,
       amount: Number(tx.amount),
@@ -281,7 +275,7 @@ function handleGetUserProfile(req, res, userIdParam) {
 async function handleUpdateProfile(req, res) {
   const body = await readJsonBody(req, 3 * 1024 * 1024);
   const db = getDb();
-  const current = db.prepare('SELECT * FROM users WHERE id = ?').get(req.authUserId);
+  const current = await db.get('SELECT * FROM users WHERE id = ?', [req.authUserId]);
   if (!current) throw new HttpError(404, 'User not found.');
 
   const fullName = body.fullName !== undefined ? cleanString(body.fullName, 80) : current.full_name;
@@ -314,27 +308,28 @@ async function handleUpdateProfile(req, res) {
     }
   }
 
-  db.prepare(`
-    UPDATE users
-    SET full_name = ?, university = ?, department = ?, bio = ?, availability = ?,
-        avatar_url = ?, avatar_color = ?, teach_skills = ?, learn_skills = ?
-    WHERE id = ?
-  `).run(
-    fullName,
-    university,
-    department,
-    bio,
-    availability,
-    avatarUrl,
-    avatarColor,
-    JSON.stringify(teachSkills),
-    JSON.stringify(learnSkills),
-    req.authUserId
+  await db.run(
+    `UPDATE users
+     SET full_name = ?, university = ?, department = ?, bio = ?, availability = ?,
+         avatar_url = ?, avatar_color = ?, teach_skills = ?, learn_skills = ?
+     WHERE id = ?`,
+    [
+      fullName,
+      university,
+      department,
+      bio,
+      availability,
+      avatarUrl,
+      avatarColor,
+      JSON.stringify(teachSkills),
+      JSON.stringify(learnSkills),
+      req.authUserId,
+    ]
   );
 
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.authUserId);
+  const updated = await db.get('SELECT * FROM users WHERE id = ?', [req.authUserId]);
   sendJson(res, 200, {
-    user: serializeUser(db, updated, { includeEmail: true }),
+    user: await serializeUser(db, updated, { includeEmail: true }),
     message: 'Profile updated successfully.',
   });
 }

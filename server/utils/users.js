@@ -3,21 +3,18 @@
 const { safeJsonParse } = require('./validate');
 const events = require('./events');
 
-function getUserStats(db, userId) {
-  const reviewRow = db.prepare(`
-    SELECT COUNT(*) AS review_count, COALESCE(AVG(rating), 0) AS avg_rating
-    FROM reviews WHERE reviewee_id = ?
-  `).get(userId);
-
-  const completedRow = db.prepare(`
-    SELECT COUNT(*) AS completed_barters
-    FROM barter_requests
-    WHERE status = 'completed' AND (requester_id = ? OR recipient_id = ?)
-  `).get(userId, userId);
-
-  const teamsRow = db.prepare(`
-    SELECT COUNT(*) AS team_count FROM team_members WHERE user_id = ?
-  `).get(userId);
+async function getUserStats(db, userId) {
+  const [reviewRow, completedRow, teamsRow] = await Promise.all([
+    db.get(
+      'SELECT COUNT(*) AS review_count, COALESCE(AVG(rating), 0) AS avg_rating FROM reviews WHERE reviewee_id = ?',
+      [userId]
+    ),
+    db.get(
+      "SELECT COUNT(*) AS completed_barters FROM barter_requests WHERE status = 'completed' AND (requester_id = ? OR recipient_id = ?)",
+      [userId, userId]
+    ),
+    db.get('SELECT COUNT(*) AS team_count FROM team_members WHERE user_id = ?', [userId]),
+  ]);
 
   const completedBarters = Number(completedRow?.completed_barters || 0);
   const reviewCount = Number(reviewRow?.review_count || 0);
@@ -25,33 +22,19 @@ function getUserStats(db, userId) {
   const teamCount = Number(teamsRow?.team_count || 0);
 
   const badges = [];
-  if (completedBarters >= 1) {
-    badges.push({ id: 'first-barter', label: 'First Barter', icon: 'repeat', tone: 'emerald' });
-  }
-  if (avgRating >= 4.5 && reviewCount >= 1) {
-    badges.push({ id: 'top-mentor', label: '5★ Mentor', icon: 'star', tone: 'amber' });
-  }
-  if (teamCount >= 1) {
-    badges.push({ id: 'team-builder', label: 'Team Builder', icon: 'users', tone: 'cyan' });
-  }
-  if (completedBarters >= 3) {
-    badges.push({ id: 'barter-pro', label: 'Barter Pro', icon: 'award', tone: 'violet' });
-  }
+  if (completedBarters >= 1) badges.push({ id: 'first-barter', label: 'First Barter', icon: 'repeat', tone: 'emerald' });
+  if (avgRating >= 4.5 && reviewCount >= 1) badges.push({ id: 'top-mentor', label: '5★ Mentor', icon: 'star', tone: 'amber' });
+  if (teamCount >= 1) badges.push({ id: 'team-builder', label: 'Team Builder', icon: 'users', tone: 'cyan' });
+  if (completedBarters >= 3) badges.push({ id: 'barter-pro', label: 'Barter Pro', icon: 'award', tone: 'violet' });
 
-  return {
-    completedBarters,
-    reviewCount,
-    avgRating,
-    teamCount,
-    badges,
-  };
+  return { completedBarters, reviewCount, avgRating, teamCount, badges };
 }
 
-function serializeUser(db, row, { includeEmail = false, includeStats = true } = {}) {
+async function serializeUser(db, row, { includeEmail = false, includeStats = true } = {}) {
   if (!row) return null;
   const teachSkills = safeJsonParse(row.teach_skills, []);
   const learnSkills = safeJsonParse(row.learn_skills, []);
-  const stats = includeStats ? getUserStats(db, row.id) : undefined;
+  const stats = includeStats ? await getUserStats(db, row.id) : undefined;
   const base = {
     id: Number(row.id),
     fullName: row.full_name,
@@ -60,7 +43,7 @@ function serializeUser(db, row, { includeEmail = false, includeStats = true } = 
     bio: row.bio || '',
     availability: row.availability || '',
     avatarUrl: row.avatar_url || '',
-    avatarColor: row.avatar_color || '#10f5a0',
+    avatarColor: row.avatar_color || '#ea580c',
     teachSkills,
     learnSkills,
     credits: Number(row.credits ?? 3),
@@ -68,12 +51,8 @@ function serializeUser(db, row, { includeEmail = false, includeStats = true } = 
     isOnline: events.isOnline(row.id),
     createdAt: row.created_at,
   };
-  if (includeEmail) {
-    base.email = row.email;
-  }
-  if (stats) {
-    base.stats = stats;
-  }
+  if (includeEmail) base.email = row.email;
+  if (stats) base.stats = stats;
   return base;
 }
 
@@ -84,9 +63,6 @@ function skillMatches(a, b) {
   return x === y || x.includes(y) || y.includes(x);
 }
 
-/**
- * Computes cashless barter compatibility between currentUser and candidateUser.
- */
 function computeSkillMatch(me, candidate) {
   const myTeach = me.teachSkills || [];
   const myLearn = me.learnSkills || [];
@@ -95,7 +71,6 @@ function computeSkillMatch(me, candidate) {
 
   const theyTeachMe = theirTeach.filter((s) => myLearn.some((m) => skillMatches(s, m)));
   const iTeachThem = myTeach.filter((s) => theirLearn.some((t) => skillMatches(s, t)));
-
   const isMutual = theyTeachMe.length > 0 && iTeachThem.length > 0;
 
   let score = 20;
@@ -110,30 +85,27 @@ function computeSkillMatch(me, candidate) {
   }
   score = Math.min(99, score);
 
-  return {
-    score,
-    isMutual,
-    theyTeachMe,
-    iTeachThem,
-  };
+  return { score, isMutual, theyTeachMe, iTeachThem };
 }
 
-function createNotification(db, { userId, type = 'system', title, body, link = '/dashboard' }) {
-  const info = db.prepare(`
-    INSERT INTO notifications (user_id, type, title, body, link, is_read)
-    VALUES (?, ?, ?, ?, ?, 0)
-  `).run(userId, type, title, body, link);
+async function createNotification(db, { userId, type = 'system', title, body, link = '/dashboard' }) {
+  const info = await db.run(
+    'INSERT INTO notifications (user_id, type, title, body, link, is_read) VALUES (?, ?, ?, ?, ?, 0)',
+    [userId, type, title, body, link]
+  );
 
-  const notif = db.prepare('SELECT * FROM notifications WHERE id = ?').get(info.lastInsertRowid);
-  events.emit(userId, 'notification', {
-    id: Number(notif.id),
-    type: notif.type,
-    title: notif.title,
-    body: notif.body,
-    link: notif.link,
-    isRead: false,
-    createdAt: notif.created_at,
-  });
+  const notif = await db.get('SELECT * FROM notifications WHERE id = ?', [info.lastInsertRowid]);
+  if (notif) {
+    events.emit(userId, 'notification', {
+      id: Number(notif.id),
+      type: notif.type,
+      title: notif.title,
+      body: notif.body,
+      link: notif.link,
+      isRead: false,
+      createdAt: notif.created_at,
+    });
+  }
   return notif;
 }
 

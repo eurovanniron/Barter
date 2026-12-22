@@ -1,49 +1,51 @@
 'use strict';
 
-const { getDb, runTransaction } = require('../db/connection');
+const { getDb } = require('../db/connection');
 const { HttpError, sendJson, readJsonBody } = require('../utils/http');
 const { cleanString, parsePositiveInt } = require('../utils/validate');
 const { createNotification } = require('../utils/users');
 const events = require('../utils/events');
 
-function hydrateBarters(db, rows, authUserId) {
-  return rows.map((r) => {
-    const reviewed = Boolean(
-      db.prepare('SELECT id FROM reviews WHERE barter_id = ? AND reviewer_id = ?').get(r.id, authUserId)
-    );
-    return {
-      id: Number(r.id),
-      mode: r.mode,
-      offeredSkill: r.offered_skill,
-      requestedSkill: r.requested_skill,
-      hours: Number(r.hours),
-      message: r.message,
-      scheduleNote: r.schedule_note,
-      status: r.status,
-      completedBy: r.completed_by ? Number(r.completed_by) : null,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      hasReviewed: reviewed,
-      direction: Number(r.requester_id) === Number(authUserId) ? 'outgoing' : 'incoming',
-      requester: {
-        id: Number(r.requester_id),
-        fullName: r.requester_name,
-        university: r.requester_university || '',
-        avatarUrl: r.requester_avatar || '',
-        avatarColor: r.requester_color || '#ea580c',
-      },
-      recipient: {
-        id: Number(r.recipient_id),
-        fullName: r.recipient_name,
-        university: r.recipient_university || '',
-        avatarUrl: r.recipient_avatar || '',
-        avatarColor: r.recipient_color || '#18181b',
-      },
-    };
-  });
+async function hydrateBarters(db, rows, authUserId) {
+  return Promise.all(
+    rows.map(async (r) => {
+      const reviewed = Boolean(
+        await db.get('SELECT id FROM reviews WHERE barter_id = ? AND reviewer_id = ?', [r.id, authUserId])
+      );
+      return {
+        id: Number(r.id),
+        mode: r.mode,
+        offeredSkill: r.offered_skill,
+        requestedSkill: r.requested_skill,
+        hours: Number(r.hours),
+        message: r.message,
+        scheduleNote: r.schedule_note,
+        status: r.status,
+        completedBy: r.completed_by ? Number(r.completed_by) : null,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        hasReviewed: reviewed,
+        direction: Number(r.requester_id) === Number(authUserId) ? 'outgoing' : 'incoming',
+        requester: {
+          id: Number(r.requester_id),
+          fullName: r.requester_name,
+          university: r.requester_university || '',
+          avatarUrl: r.requester_avatar || '',
+          avatarColor: r.requester_color || '#ea580c',
+        },
+        recipient: {
+          id: Number(r.recipient_id),
+          fullName: r.recipient_name,
+          university: r.recipient_university || '',
+          avatarUrl: r.recipient_avatar || '',
+          avatarColor: r.recipient_color || '#18181b',
+        },
+      };
+    })
+  );
 }
 
-function handleListBarters(req, res, url) {
+async function handleListBarters(req, res, url) {
   const db = getDb();
   const statusFilter = (url.searchParams.get('status') || '').trim();
   let query = `
@@ -62,8 +64,8 @@ function handleListBarters(req, res, url) {
   }
   query += ' ORDER BY b.updated_at DESC, b.id DESC';
 
-  const rows = db.prepare(query).all(...params);
-  sendJson(res, 200, { barters: hydrateBarters(db, rows, req.authUserId) });
+  const rows = await db.all(query, params);
+  sendJson(res, 200, { barters: await hydrateBarters(db, rows, req.authUserId) });
 }
 
 async function handleCreateBarter(req, res) {
@@ -87,26 +89,29 @@ async function handleCreateBarter(req, res) {
   }
 
   const db = getDb();
-  const requester = db.prepare('SELECT id, full_name FROM users WHERE id = ?').get(req.authUserId);
-  const recipient = db.prepare('SELECT id, full_name FROM users WHERE id = ?').get(recipientId);
+  const [requester, recipient] = await Promise.all([
+    db.get('SELECT id, full_name FROM users WHERE id = ?', [req.authUserId]),
+    db.get('SELECT id, full_name FROM users WHERE id = ?', [recipientId]),
+  ]);
   if (!recipient) throw new HttpError(404, 'Selected user does not exist.');
 
-  // Atomic transaction: duplicate check + credit escrow deduction + insert
-  const barterId = runTransaction(db, () => {
-    const dup = db.prepare(`
-      SELECT id FROM barter_requests
-      WHERE requester_id = ? AND recipient_id = ? AND status = 'pending' AND lower(requested_skill) = lower(?)
-    `).get(req.authUserId, recipientId, requestedSkill);
+  const barterId = await db.transaction(async (tx) => {
+    const dup = await tx.get(
+      `SELECT id FROM barter_requests
+       WHERE requester_id = ? AND recipient_id = ? AND status = 'pending' AND lower(requested_skill) = lower(?)`,
+      [req.authUserId, recipientId, requestedSkill]
+    );
     if (dup) {
       throw new HttpError(409, `You already have a pending request with ${recipient.full_name} for ${requestedSkill}.`);
     }
 
     if (mode === 'credits') {
-      const deduct = db.prepare(
-        'UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?'
-      ).run(hours, req.authUserId, hours);
+      const deduct = await tx.run(
+        'UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?',
+        [hours, req.authUserId, hours]
+      );
       if (deduct.changes !== 1) {
-        const cur = db.prepare('SELECT credits FROM users WHERE id = ?').get(req.authUserId);
+        const cur = await tx.get('SELECT credits FROM users WHERE id = ?', [req.authUserId]);
         throw new HttpError(
           400,
           `Insufficient Barter Credits. You have ${cur?.credits ?? 0} credit(s), need ${hours}. Try a Direct 1-to-1 Swap instead!`
@@ -114,17 +119,19 @@ async function handleCreateBarter(req, res) {
       }
     }
 
-    const info = db.prepare(`
-      INSERT INTO barter_requests (
+    const info = await tx.run(
+      `INSERT INTO barter_requests (
         requester_id, recipient_id, mode, offered_skill, requested_skill, hours, message, schedule_note, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-    `).run(req.authUserId, recipientId, mode, offeredSkill, requestedSkill, hours, message, scheduleNote);
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      [req.authUserId, recipientId, mode, offeredSkill, requestedSkill, hours, message, scheduleNote]
+    );
     const id = Number(info.lastInsertRowid);
 
     if (mode === 'credits') {
-      db.prepare(
-        'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)'
-      ).run(req.authUserId, id, -hours, `Escrowed ${hours} cr for learning ${requestedSkill} from ${recipient.full_name}`);
+      await tx.run(
+        'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)',
+        [req.authUserId, id, -hours, `Escrowed ${hours} cr for learning ${requestedSkill} from ${recipient.full_name}`]
+      );
     }
     return id;
   });
@@ -134,7 +141,7 @@ async function handleCreateBarter(req, res) {
       ? `${requester.full_name} offered ${hours} Barter Credit(s) to learn ${requestedSkill}.`
       : `${requester.full_name} wants to trade ${offeredSkill} ↔ ${requestedSkill} (${hours} hr).`;
 
-  createNotification(db, {
+  await createNotification(db, {
     userId: recipientId,
     type: 'barter',
     title: 'New Skill Barter Proposal',
@@ -143,18 +150,19 @@ async function handleCreateBarter(req, res) {
   });
   events.emit(recipientId, 'barter:updated', { barterId, status: 'pending' });
 
-  const row = db.prepare(`
-    SELECT b.*,
+  const row = await db.get(
+    `SELECT b.*,
       u1.full_name AS requester_name, u1.university AS requester_university, u1.avatar_url AS requester_avatar, u1.avatar_color AS requester_color,
       u2.full_name AS recipient_name, u2.university AS recipient_university, u2.avatar_url AS recipient_avatar, u2.avatar_color AS recipient_color
-    FROM barter_requests b
-    JOIN users u1 ON u1.id = b.requester_id
-    JOIN users u2 ON u2.id = b.recipient_id
-    WHERE b.id = ?
-  `).get(barterId);
+     FROM barter_requests b
+     JOIN users u1 ON u1.id = b.requester_id
+     JOIN users u2 ON u2.id = b.recipient_id
+     WHERE b.id = ?`,
+    [barterId]
+  );
 
   sendJson(res, 201, {
-    barter: hydrateBarters(db, [row], req.authUserId)[0],
+    barter: (await hydrateBarters(db, [row], req.authUserId))[0],
     message: 'Barter proposal sent!',
   });
 }
@@ -169,10 +177,10 @@ async function handleUpdateBarter(req, res, barterIdParam) {
 
   const db = getDb();
   const meId = Number(req.authUserId);
-  const actor = db.prepare('SELECT full_name FROM users WHERE id = ?').get(meId);
+  const actor = await db.get('SELECT full_name FROM users WHERE id = ?', [meId]);
 
-  const { partnerId, barter } = runTransaction(db, () => {
-    const current = db.prepare('SELECT * FROM barter_requests WHERE id = ?').get(barterId);
+  const { partnerId, barter } = await db.transaction(async (tx) => {
+    const current = await tx.get('SELECT * FROM barter_requests WHERE id = ?', [barterId]);
     if (!current) throw new HttpError(404, 'Barter request not found.');
 
     const isRequester = Number(current.requester_id) === meId;
@@ -185,69 +193,82 @@ async function handleUpdateBarter(req, res, barterIdParam) {
 
     if (action === 'accept') {
       if (!isRecipient) throw new HttpError(403, 'Only the recipient can accept a proposal.');
-      const upd = db.prepare(`
-        UPDATE barter_requests
-        SET status = 'accepted', schedule_note = COALESCE(?, schedule_note), updated_at = datetime('now')
-        WHERE id = ? AND status = 'pending'
-      `).run(scheduleNote, barterId);
+      const upd = await tx.run(
+        `UPDATE barter_requests
+         SET status = 'accepted', schedule_note = COALESCE(?, schedule_note), updated_at = datetime('now')
+         WHERE id = ? AND status = 'pending'`,
+        [scheduleNote, barterId]
+      );
       if (upd.changes !== 1) throw new HttpError(409, 'Only pending proposals can be accepted.');
     } else if (action === 'decline') {
       if (!isRecipient) throw new HttpError(403, 'Only the recipient can decline a proposal.');
-      const upd = db.prepare(
-        "UPDATE barter_requests SET status = 'declined', updated_at = datetime('now') WHERE id = ? AND status = 'pending'"
-      ).run(barterId);
+      const upd = await tx.run(
+        "UPDATE barter_requests SET status = 'declined', updated_at = datetime('now') WHERE id = ? AND status = 'pending'",
+        [barterId]
+      );
       if (upd.changes !== 1) throw new HttpError(409, 'Only pending proposals can be declined.');
 
       if (current.mode === 'credits') {
-        db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(current.hours, current.requester_id);
-        db.prepare(
-          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)'
-        ).run(current.requester_id, barterId, current.hours, `Refunded ${current.hours} cr — barter declined`);
+        await tx.run('UPDATE users SET credits = credits + ? WHERE id = ?', [current.hours, current.requester_id]);
+        await tx.run(
+          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)',
+          [current.requester_id, barterId, current.hours, `Refunded ${current.hours} cr — barter declined`]
+        );
       }
     } else if (action === 'cancel') {
       if (!isRequester && current.status === 'pending') {
         throw new HttpError(403, 'Only the proposer can cancel a pending request.');
       }
-      const upd = db.prepare(
-        "UPDATE barter_requests SET status = 'cancelled', updated_at = datetime('now') WHERE id = ? AND status IN ('pending', 'accepted')"
-      ).run(barterId);
+      const upd = await tx.run(
+        "UPDATE barter_requests SET status = 'cancelled', updated_at = datetime('now') WHERE id = ? AND status IN ('pending', 'accepted')",
+        [barterId]
+      );
       if (upd.changes !== 1) throw new HttpError(409, 'This barter can no longer be cancelled.');
 
       if (current.mode === 'credits') {
-        db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(current.hours, current.requester_id);
-        db.prepare(
-          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)'
-        ).run(current.requester_id, barterId, current.hours, `Refunded ${current.hours} cr — barter cancelled`);
+        await tx.run('UPDATE users SET credits = credits + ? WHERE id = ?', [current.hours, current.requester_id]);
+        await tx.run(
+          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)',
+          [current.requester_id, barterId, current.hours, `Refunded ${current.hours} cr — barter cancelled`]
+        );
       }
     } else if (action === 'complete') {
-      const upd = db.prepare(`
-        UPDATE barter_requests
-        SET status = 'completed', completed_by = ?, updated_at = datetime('now')
-        WHERE id = ? AND status = 'accepted'
-      `).run(meId, barterId);
+      const upd = await tx.run(
+        `UPDATE barter_requests
+         SET status = 'completed', completed_by = ?, updated_at = datetime('now')
+         WHERE id = ? AND status = 'accepted'`,
+        [meId, barterId]
+      );
       if (upd.changes !== 1) {
         throw new HttpError(409, 'Only accepted exchanges can be marked completed.');
       }
 
       if (current.mode === 'credits') {
-        db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(current.hours, current.recipient_id);
-        db.prepare(
-          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)'
-        ).run(current.recipient_id, barterId, current.hours, `Earned ${current.hours} cr for teaching ${current.requested_skill}`);
+        await tx.run('UPDATE users SET credits = credits + ? WHERE id = ?', [current.hours, current.recipient_id]);
+        await tx.run(
+          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, ?, ?)',
+          [current.recipient_id, barterId, current.hours, `Earned ${current.hours} cr for teaching ${current.requested_skill}`]
+        );
       } else {
-        db.prepare('UPDATE users SET credits = credits + 1 WHERE id IN (?, ?)').run(current.requester_id, current.recipient_id);
-        db.prepare(
-          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, 1, ?)'
-        ).run(current.requester_id, barterId, `Completed direct swap: ${current.offered_skill} ↔ ${current.requested_skill}`);
-        db.prepare(
-          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, 1, ?)'
-        ).run(current.recipient_id, barterId, `Completed direct swap: ${current.requested_skill} ↔ ${current.offered_skill}`);
+        await tx.run('UPDATE users SET credits = credits + 1 WHERE id IN (?, ?)', [
+          current.requester_id,
+          current.recipient_id,
+        ]);
+        await tx.run(
+          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, 1, ?)',
+          [current.requester_id, barterId, `Completed direct swap: ${current.offered_skill} ↔ ${current.requested_skill}`]
+        );
+        await tx.run(
+          'INSERT INTO credit_transactions (user_id, barter_id, amount, reason) VALUES (?, ?, 1, ?)',
+          [current.recipient_id, barterId, `Completed direct swap: ${current.requested_skill} ↔ ${current.offered_skill}`]
+        );
       }
     } else if (action === 'schedule') {
-      const upd = db.prepare(`
-        UPDATE barter_requests SET schedule_note = ?, updated_at = datetime('now')
-        WHERE id = ? AND status IN ('pending', 'accepted')
-      `).run(scheduleNote || '', barterId);
+      const upd = await tx.run(
+        `UPDATE barter_requests SET schedule_note = ?, updated_at = datetime('now')
+         WHERE id = ? AND status IN ('pending', 'accepted')`,
+        [scheduleNote || '', barterId]
+      );
       if (upd.changes !== 1) throw new HttpError(400, 'Cannot update schedule on a closed barter.');
     } else {
       throw new HttpError(400, 'Invalid action. Use accept, decline, cancel, complete, or schedule.');
@@ -256,9 +277,8 @@ async function handleUpdateBarter(req, res, barterIdParam) {
     return { partnerId: otherId, barter: current };
   });
 
-  // Notify partner outside transaction
   if (action === 'accept') {
-    createNotification(db, {
+    await createNotification(db, {
       userId: partnerId,
       type: 'barter',
       title: 'Barter Proposal Accepted!',
@@ -266,7 +286,7 @@ async function handleUpdateBarter(req, res, barterIdParam) {
       link: '/barters',
     });
   } else if (action === 'decline') {
-    createNotification(db, {
+    await createNotification(db, {
       userId: partnerId,
       type: 'barter',
       title: 'Barter Proposal Declined',
@@ -274,7 +294,7 @@ async function handleUpdateBarter(req, res, barterIdParam) {
       link: '/barters',
     });
   } else if (action === 'cancel') {
-    createNotification(db, {
+    await createNotification(db, {
       userId: partnerId,
       type: 'barter',
       title: 'Barter Cancelled',
@@ -282,7 +302,7 @@ async function handleUpdateBarter(req, res, barterIdParam) {
       link: '/barters',
     });
   } else if (action === 'complete') {
-    createNotification(db, {
+    await createNotification(db, {
       userId: partnerId,
       type: 'barter',
       title: 'Skill Barter Completed!',
@@ -290,7 +310,7 @@ async function handleUpdateBarter(req, res, barterIdParam) {
       link: '/barters',
     });
   } else if (action === 'schedule' && scheduleNote) {
-    createNotification(db, {
+    await createNotification(db, {
       userId: partnerId,
       type: 'barter',
       title: 'Session Time Updated',
@@ -302,18 +322,19 @@ async function handleUpdateBarter(req, res, barterIdParam) {
   events.emit(partnerId, 'barter:updated', { barterId, action });
   events.emit(meId, 'barter:updated', { barterId, action });
 
-  const updatedRow = db.prepare(`
-    SELECT b.*,
+  const updatedRow = await db.get(
+    `SELECT b.*,
       u1.full_name AS requester_name, u1.university AS requester_university, u1.avatar_url AS requester_avatar, u1.avatar_color AS requester_color,
       u2.full_name AS recipient_name, u2.university AS recipient_university, u2.avatar_url AS recipient_avatar, u2.avatar_color AS recipient_color
-    FROM barter_requests b
-    JOIN users u1 ON u1.id = b.requester_id
-    JOIN users u2 ON u2.id = b.recipient_id
-    WHERE b.id = ?
-  `).get(barterId);
+     FROM barter_requests b
+     JOIN users u1 ON u1.id = b.requester_id
+     JOIN users u2 ON u2.id = b.recipient_id
+     WHERE b.id = ?`,
+    [barterId]
+  );
 
   sendJson(res, 200, {
-    barter: hydrateBarters(db, [updatedRow], req.authUserId)[0],
+    barter: (await hydrateBarters(db, [updatedRow], req.authUserId))[0],
   });
 }
 
