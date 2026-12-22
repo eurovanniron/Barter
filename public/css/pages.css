@@ -1,6 +1,10 @@
 /* Page-Specific Layouts & Mobile-First Visual Polish */
 
 /* ---------- Landing Page ---------- */
+.hero-section .container,
+.section-block .container {
+  max-width: var(--landing-max);
+}
 .hero-section {
   padding: 56px 0 40px;
 }
@@ -338,8 +342,8 @@
 /* ---------- Dashboard ---------- */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
   margin-bottom: 22px;
 }
 .kpi-card {
@@ -956,6 +960,12 @@
 }
 
 /* ---------- Mobile-First Responsive Refinements ---------- */
+@media (max-width: 1520px) {
+  .app-shell:not(.no-right-rail) .dash-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 1220px) {
   .dash-grid,
   .profile-grid {
