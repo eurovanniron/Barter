@@ -182,7 +182,7 @@ body {
   display: none;
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 960px) {
   body.has-left-rail .nav-links {
     display: none;
   }
@@ -190,6 +190,7 @@ body {
     display: flex;
     position: relative;
     flex: 1;
+    min-width: 160px;
     max-width: 420px;
   }
   body.has-left-rail .header-search .icon {
@@ -202,6 +203,7 @@ body {
   }
   body.has-left-rail .header-search input {
     width: 100%;
+    min-width: 0;
     padding: 8px 14px 8px 36px;
     border-radius: var(--radius-pill);
     border: 1px solid var(--border-subtle);
@@ -216,16 +218,17 @@ body {
   }
 }
 
-@media (max-width: 1299px) {
+@media (max-width: 1319px) {
   .app-shell {
-    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-columns: 208px minmax(0, 1fr);
+    gap: 18px;
   }
   .right-rail {
     display: none;
   }
 }
 
-@media (max-width: 1179px) {
+@media (max-width: 959px) {
   .app-shell,
   .app-shell.no-right-rail {
     display: block;
@@ -241,16 +244,7 @@ body {
     margin-inline: auto;
   }
   .app-shell .page-shell {
-    padding: 20px 0 64px;
-  }
-  .app-shell .chat-shell {
-    padding: 18px 0 28px;
-  }
-}
-
-@media (max-width: 900px) {
-  .app-shell .page-shell {
-    padding: 16px 0 calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 28px);
+    padding: 16px 0 24px;
   }
   .app-shell .chat-shell {
     padding: 0;
@@ -655,6 +649,8 @@ img {
 
 /* ---------- Cards & Surfaces ---------- */
 .card {
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -843,6 +839,11 @@ img {
   display: flex;
   gap: 8px;
   margin-top: 8px;
+  min-width: 0;
+}
+.tag-input-box .form-input {
+  min-width: 0;
+  flex: 1;
 }
 
 .password-wrap {
@@ -1157,7 +1158,13 @@ img {
 }
 
 /* ---------- Mobile-First Breakpoints ---------- */
-@media (max-width: 900px) {
+@media (max-width: 1080px) {
+  .brand-tag {
+    display: none;
+  }
+}
+
+@media (max-width: 959px) {
   :root {
     --header-height: 56px;
   }
@@ -1328,5 +1335,46 @@ img {
   }
   .modal-body {
     padding: 16px 18px 22px;
+  }
+}
+
+/* Ultra-compact small phones (320px–380px) */
+@media (max-width: 380px) {
+  .container {
+    width: calc(100% - 16px);
+  }
+  .header-inner {
+    gap: 6px;
+  }
+  .brand {
+    font-size: 1rem;
+    gap: 6px;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    font-size: 0.92rem;
+    border-radius: 8px;
+  }
+  .header-actions {
+    gap: 4px;
+  }
+  .icon-btn {
+    width: 33px;
+    height: 33px;
+    font-size: 0.95rem;
+    border-radius: 9px;
+  }
+  .credit-pill {
+    padding: 4px 7px;
+    font-size: 0.75rem;
+    gap: 3px;
+  }
+  .avatar-xs {
+    width: 25px;
+    height: 25px;
+  }
+  .card {
+    padding: 14px;
   }
 }

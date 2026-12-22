@@ -57,7 +57,7 @@ export async function renderChat(container, ctx) {
       conversations = data.conversations || [];
       renderContacts();
 
-      if (!activeConvId && conversations.length > 0 && window.innerWidth > 900) {
+      if (!activeConvId && conversations.length > 0 && window.innerWidth > 959) {
         activeConvId = conversations[0].id;
       }
       if (activeConvId) {

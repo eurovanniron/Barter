@@ -338,7 +338,7 @@
 /* ---------- Dashboard ---------- */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
   gap: 14px;
   margin-bottom: 22px;
 }
@@ -372,9 +372,15 @@
 
 .dash-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
+}
+.dash-grid > *,
+.profile-grid > *,
+.stack-lg > *,
+.stack-md > * {
+  min-width: 0;
 }
 .stack-lg {
   display: flex;
@@ -410,7 +416,7 @@
 /* ---------- Peer / Match Cards ---------- */
 .cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(295px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr));
   gap: 16px;
 }
 .peer-card {
@@ -950,10 +956,15 @@
 }
 
 /* ---------- Mobile-First Responsive Refinements ---------- */
-@media (max-width: 1024px) {
-  .hero-grid,
+@media (max-width: 1220px) {
   .dash-grid,
   .profile-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1024px) {
+  .hero-grid {
     grid-template-columns: 1fr;
   }
   .feature-grid,
@@ -965,7 +976,7 @@
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 959px) {
   .hero-section {
     padding: 28px 0 24px;
   }
