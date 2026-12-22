@@ -39,21 +39,20 @@ export async function renderTeams(container, ctx) {
 
       <div class="page-head">
         <div>
-          <h1 class="page-title">Team Formation Hub</h1>
-          <p class="page-subtitle">Find complementary teammates for hackathons, startups, and campus projects — or post your own circular.</p>
+          <h1 class="page-title">Teams</h1>
         </div>
         ${
           ctx.state.user
-            ? `<button type="button" class="btn btn-primary" id="openCreateTeamBtn">${icon('plus')} Create Team</button>`
-            : `<a class="btn btn-primary" href="/login" data-link>${icon('plus')} Sign In to Create Team</a>`
+            ? `<button type="button" class="btn btn-primary btn-sm" id="openCreateTeamBtn">${icon('plus')} Create</button>`
+            : `<a class="btn btn-primary btn-sm" href="/login" data-link>${icon('plus')} Create</a>`
         }
       </div>
 
-      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px">
         <div class="tabs" id="teamTabs">
-          <button type="button" class="tab-btn active" data-tab="all">All Teams</button>
-          ${ctx.state.user ? `<button type="button" class="tab-btn" data-tab="matched">Matches My Skills</button>` : ''}
-          ${ctx.state.user ? `<button type="button" class="tab-btn" data-tab="mine">My Teams</button>` : ''}
+          <button type="button" class="tab-btn active" data-tab="all">All</button>
+          ${ctx.state.user ? `<button type="button" class="tab-btn" data-tab="matched">For Me</button>` : ''}
+          ${ctx.state.user ? `<button type="button" class="tab-btn" data-tab="mine">Mine</button>` : ''}
         </div>
         ${
           state.competitionId
@@ -457,8 +456,8 @@ function renderTeamCard(team, currentUser) {
     `;
   } else if (team.status === 'open' && spotsLeft > 0) {
     actionHtml = `
-      <button type="button" class="btn btn-primary btn-sm" data-apply-team="${team.id}">${icon('plus')} Apply to Join</button>
-      ${currentUser ? `<button type="button" class="btn btn-secondary btn-sm" data-msg-leader="${team.createdBy}">${icon('message')} Ask Leader</button>` : ''}
+      <button type="button" class="btn btn-primary btn-sm" data-apply-team="${team.id}">${icon('plus')} Apply</button>
+      ${currentUser ? `<button type="button" class="btn btn-secondary btn-sm" data-msg-leader="${team.createdBy}">${icon('message')} Chat</button>` : ''}
     `;
   } else {
     actionHtml = `<span class="status-pill status-full">Team Full</span>`;
@@ -468,7 +467,7 @@ function renderTeamCard(team, currentUser) {
     <article class="card card-hover team-card">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <span class="chip ${typeMeta.cls}">${esc(typeMeta.label)}</span>
-        <span class="status-pill status-${esc(team.status)}">${team.memberCount}/${team.maxSize} members</span>
+        <span class="status-pill status-${esc(team.status)}">${team.memberCount}/${team.maxSize}</span>
       </div>
 
       <div>
@@ -476,7 +475,7 @@ function renderTeamCard(team, currentUser) {
         ${team.competitionName ? `<div style="font-size:0.82rem;color:var(--cyan);font-weight:600">${icon('trophy')} ${esc(team.competitionName)}</div>` : ''}
       </div>
 
-      <p style="margin:0;color:var(--text-secondary);font-size:0.88rem">${esc(team.description)}</p>
+      <p class="clamp-2" style="margin:0;color:var(--text-secondary);font-size:0.86rem">${esc(team.description)}</p>
 
       ${
         team.matchingSkills.length

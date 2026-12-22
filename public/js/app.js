@@ -242,27 +242,22 @@ function renderLeftRailHtml(currentPath) {
 
     <div class="rail-card">
       <div class="rail-card-title">
-        <span>Your Barter Wallet</span>
+        <span>Wallet</span>
         <span class="chip chip-amber">${icon('coins')} ${state.user.credits} cr</span>
       </div>
-      <p style="margin:0 0 12px;font-size:0.78rem;color:var(--text-secondary)">
-        1 credit = 1 hour of learning. Direct 1-to-1 swaps earn <strong>+1 bonus credit</strong>!
-      </p>
-      <a class="btn btn-primary btn-sm btn-block" href="/explore" data-link>${icon('exchange')} Swap a Skill</a>
+      <div style="font-size:0.76rem;color:var(--text-muted);margin-bottom:10px">1 cr = 1 hr • Direct swaps +1 cr</div>
+      <a class="btn btn-primary btn-sm btn-block" href="/explore" data-link>${icon('exchange')} Find Match</a>
     </div>
 
     <div class="rail-card" style="padding:12px 14px">
       <div style="display:flex;align-items:center;gap:8px;font-size:0.8rem;font-weight:700">
         <span class="live-dot"></span>
-        <span>Bangladesh Campus Network</span>
-      </div>
-      <div style="font-size:0.75rem;color:var(--text-muted);margin-top:4px">
-        ${memberCount}+ students across BUET, DU, National University, NSU, BRACU &amp; more.
+        <span>${memberCount}+ Campus Peers</span>
       </div>
       ${
         !isAppInstalled()
           ? `<button type="button" class="btn btn-secondary btn-sm btn-block hide-when-installed" data-install-app style="margin-top:10px">
-               ${icon('smartphone')} Download Mobile App
+               ${icon('smartphone')} Get Mobile App
              </button>`
           : ''
       }
@@ -374,7 +369,7 @@ function renderShell() {
         state.user
           ? `<form class="header-search" id="globalHeaderSearch">
                ${icon('search')}
-               <input type="search" id="globalSearchInput" placeholder="Search skills, students, or universities (e.g. NU, React)..." />
+               <input type="search" id="globalSearchInput" placeholder="Search skills, peers, campus..." />
              </form>`
           : ''
       }

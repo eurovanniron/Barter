@@ -18,22 +18,21 @@ export async function renderExplore(container, ctx) {
     <div class="container page-shell">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Explore Skill Matches</h1>
-          <p class="page-subtitle">Discover students across Bangladesh universities who teach what you want to learn.</p>
+          <h1 class="page-title">Matches</h1>
         </div>
       </div>
 
       <div class="filter-bar">
         <div class="search-box">
           ${icon('search')}
-          <input type="text" id="exploreSearch" class="form-input" value="${esc(filters.q)}" placeholder="Search by skill, name, bio, or university (e.g. NU, DU, BUET)..." />
+          <input type="text" id="exploreSearch" class="form-input" value="${esc(filters.q)}" placeholder="Skill, name, or campus..." />
         </div>
-        <select id="exploreUni" class="form-select" style="width:auto;min-width:210px;max-width:100%">
-          <option value="">All Universities (Bangladesh)</option>
+        <select id="exploreUni" class="form-select" style="width:auto;min-width:170px;max-width:100%">
+          <option value="">All Campuses</option>
         </select>
-        <label class="btn btn-secondary" style="cursor:pointer;user-select:none">
+        <label class="btn btn-secondary btn-sm" style="cursor:pointer;user-select:none">
           <input type="checkbox" id="exploreMutual" ${filters.mutual ? 'checked' : ''} style="accent-color:var(--accent)" />
-          Mutual Swaps Only
+          Mutual
         </label>
       </div>
 
@@ -50,7 +49,7 @@ export async function renderExplore(container, ctx) {
     const activeSet = new Set(activeUnis);
     const otherBdUnis = BD_UNIVERSITIES.filter((u) => !activeSet.has(u));
     uniSelect.innerHTML = `
-      <option value="">All Universities (Bangladesh)</option>
+      <option value="">All Campuses</option>
       ${
         activeUnis.length
           ? `<optgroup label="Active Campuses on Barter">${activeUnis

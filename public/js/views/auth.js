@@ -8,17 +8,14 @@ export function renderLogin(container, ctx) {
     <section class="auth-page">
       <div class="auth-card">
         <div class="auth-head">
-          <div class="brand-mark" style="margin:0 auto;width:44px;height:44px;font-size:1.3rem">${icon('exchange')}</div>
-          <h1>Welcome Back</h1>
-          <p>Sign in to continue swapping skills and building teams</p>
+          <div class="brand-mark" style="margin:0 auto;width:42px;height:42px;font-size:1.2rem">${icon('exchange')}</div>
+          <h1>Sign In</h1>
+          <p>Swap skills &amp; build teams</p>
         </div>
 
         <div class="demo-box">
-          <div>
-            <strong>Want to test immediately?</strong>
-            <div style="color:var(--text-secondary);font-size:0.78rem">Demo: <code>rahim@buet.ac.bd</code> / <code>barter123</code></div>
-          </div>
-          <button type="button" class="btn btn-primary btn-sm" id="quickDemoBtn">${icon('zap')} Demo Login</button>
+          <span style="font-weight:700">Quick preview?</span>
+          <button type="button" class="btn btn-primary btn-sm" id="quickDemoBtn">${icon('zap')} Try Demo</button>
         </div>
 
         <form id="loginForm">
@@ -88,9 +85,9 @@ export function renderRegister(container, ctx) {
     <section class="auth-page">
       <div class="auth-card wide">
         <div class="auth-head">
-          <div class="brand-mark" style="margin:0 auto;width:44px;height:44px;font-size:1.3rem">${icon('sparkles')}</div>
+          <div class="brand-mark" style="margin:0 auto;width:42px;height:42px;font-size:1.2rem">${icon('sparkles')}</div>
           <h1>Join Barter</h1>
-          <p>Start with 3 Cashless Barter Credits &amp; match with students across Bangladesh</p>
+          <p>3 starter credits • All Bangladesh campuses</p>
         </div>
 
         <form id="registerForm">
@@ -107,14 +104,13 @@ export function renderRegister(container, ctx) {
 
           <div class="form-row">
             <div class="form-group">
-              <label class="form-label" for="regUni">University / College (Bangladesh)</label>
-              <input type="text" id="regUni" class="form-input" list="bdUniversitiesReg" placeholder="Search: National University, DU, BUET, NSU, BRACU..." required />
+              <label class="form-label" for="regUni">University</label>
+              <input type="text" id="regUni" class="form-input" list="bdUniversitiesReg" placeholder="National University, DU, BUET, NSU..." required />
               ${renderUniversityDatalist('bdUniversitiesReg')}
-              <span class="form-hint">Includes National University (NU), all Public &amp; Private universities.</span>
             </div>
             <div class="form-group">
-              <label class="form-label" for="regDept">Department / Subject</label>
-              <input type="text" id="regDept" class="form-input" placeholder="e.g. CSE, BBA, English, EEE" />
+              <label class="form-label" for="regDept">Department</label>
+              <input type="text" id="regDept" class="form-input" placeholder="CSE, BBA, English..." />
             </div>
           </div>
 

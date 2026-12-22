@@ -30,34 +30,33 @@ export async function renderCompetitions(container, ctx) {
 
       <div class="page-head">
         <div>
-          <h1 class="page-title">Competition &amp; Hackathon Hub</h1>
-          <p class="page-subtitle">Discover student hackathons, datathons, designathons, and pitch cups — then form a team in one click.</p>
+          <h1 class="page-title">Competitions</h1>
         </div>
         ${
           ctx.state.user
-            ? `<button type="button" class="btn btn-primary" id="openPostCompBtn">${icon('plus')} Post Competition</button>`
-            : `<a class="btn btn-primary" href="/login" data-link>${icon('plus')} Sign In to Post</a>`
+            ? `<button type="button" class="btn btn-primary btn-sm" id="openPostCompBtn">${icon('plus')} Post</button>`
+            : `<a class="btn btn-primary btn-sm" href="/login" data-link>${icon('plus')} Post</a>`
         }
       </div>
 
       <div class="filter-bar">
         <div class="search-box">
           ${icon('search')}
-          <input type="text" id="compSearch" class="form-input" placeholder="Search hackathons, organizers, prizes, or topics..." />
+          <input type="text" id="compSearch" class="form-input" placeholder="Search events, prizes..." />
         </div>
-        <select id="compCategory" class="form-select" style="width:auto;min-width:170px">
-          <option value="">All Categories</option>
+        <select id="compCategory" class="form-select" style="width:auto;min-width:140px">
+          <option value="">All</option>
           <option value="hackathon">Hackathon</option>
           <option value="startup">Startup</option>
           <option value="design">Design</option>
           <option value="coding">Coding / AI</option>
-          <option value="competition">General Competition</option>
+          <option value="competition">General</option>
         </select>
         ${
           ctx.state.user
-            ? `<label class="btn btn-secondary" style="cursor:pointer;user-select:none">
+            ? `<label class="btn btn-secondary btn-sm" style="cursor:pointer;user-select:none">
                  <input type="checkbox" id="compBookmarked" style="accent-color:var(--accent)" />
-                 Saved Only
+                 Saved
                </label>`
             : ''
         }
@@ -289,7 +288,7 @@ function renderCompCard(c, currentUser) {
         <div style="font-size:0.8rem;color:var(--text-muted)">by ${esc(c.organizer || c.creatorName)}</div>
       </div>
 
-      <p style="margin:0;font-size:0.88rem;color:var(--text-secondary)">${esc(c.description)}</p>
+      <p class="clamp-2" style="margin:0;font-size:0.86rem;color:var(--text-secondary)">${esc(c.description)}</p>
 
       <div class="meta-row">
         <span style="color:var(--amber);font-weight:700">${icon('trophy')} ${esc(c.prize)}</span>

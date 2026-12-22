@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { icon } from '../icons.js';
 import {
   esc,
+  shortUni,
   renderAvatar,
   showToast,
   timeAgo,
@@ -19,10 +20,9 @@ export async function renderBarters(container, ctx) {
     <div class="container page-shell">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Cashless Skill Barters</h1>
-          <p class="page-subtitle">Manage your 1-to-1 skill swaps and Barter Time Credit exchanges.</p>
+          <h1 class="page-title">Barters</h1>
         </div>
-        <a class="btn btn-primary" href="/explore" data-link>${icon('plus')} New Barter Proposal</a>
+        <a class="btn btn-primary btn-sm" href="/explore" data-link>${icon('plus')} New Swap</a>
       </div>
 
       <div class="tabs" id="barterTabs" style="margin-bottom:20px">
@@ -171,59 +171,54 @@ function renderBarterCard(b) {
 
   const actions = [];
   if (b.status === 'pending' && isIncoming) {
-    actions.push(`<button class="btn btn-primary btn-sm" data-id="${b.id}" data-barter-action="accept">${icon('check')} Accept Swap</button>`);
+    actions.push(`<button class="btn btn-primary btn-sm" data-id="${b.id}" data-barter-action="accept">${icon('check')} Accept</button>`);
     actions.push(`<button class="btn btn-danger btn-sm" data-id="${b.id}" data-barter-action="decline">${icon('x')} Decline</button>`);
   } else if (b.status === 'pending' && !isIncoming) {
-    actions.push(`<button class="btn btn-danger btn-sm" data-id="${b.id}" data-barter-action="cancel">${icon('x')} Cancel Request</button>`);
+    actions.push(`<button class="btn btn-danger btn-sm" data-id="${b.id}" data-barter-action="cancel">${icon('x')} Cancel</button>`);
   } else if (b.status === 'accepted') {
-    actions.push(`<button class="btn btn-primary btn-sm" data-id="${b.id}" data-barter-action="complete">${icon('check')} Mark Completed</button>`);
-    actions.push(`<button class="btn btn-secondary btn-sm" data-schedule-barter="${b.id}">${icon('calendar')} Schedule</button>`);
+    actions.push(`<button class="btn btn-primary btn-sm" data-id="${b.id}" data-barter-action="complete">${icon('check')} Complete</button>`);
+    actions.push(`<button class="btn btn-secondary btn-sm" data-schedule-barter="${b.id}">${icon('calendar')} Time</button>`);
     actions.push(`<button class="btn btn-ghost btn-sm" data-id="${b.id}" data-barter-action="cancel">Cancel</button>`);
   } else if (b.status === 'completed' && !b.hasReviewed) {
-    actions.push(`<button class="btn btn-primary btn-sm" data-review-barter="${b.id}">${icon('star')} Rate &amp; Review</button>`);
+    actions.push(`<button class="btn btn-primary btn-sm" data-review-barter="${b.id}">${icon('star')} Review</button>`);
   } else if (b.status === 'completed' && b.hasReviewed) {
     actions.push(`<span class="chip chip-teach">${icon('check')} Reviewed</span>`);
   }
 
-  actions.push(`<button class="btn btn-secondary btn-sm" data-chat-user="${partner.id}">${icon('message')} Message</button>`);
+  actions.push(`<button class="btn btn-secondary btn-sm" data-chat-user="${partner.id}">${icon('message')} Chat</button>`);
 
   return `
     <article class="card barter-card">
       <div class="barter-head">
-        <div style="display:flex;align-items:center;gap:12px;cursor:pointer" data-view-peer="${partner.id}">
-          ${renderAvatar(partner, 'md')}
+        <div style="display:flex;align-items:center;gap:10px;cursor:pointer" data-view-peer="${partner.id}">
+          ${renderAvatar(partner, 'sm')}
           <div>
-            <div style="font-weight:800">${esc(partner.fullName)}</div>
-            <div style="font-size:0.8rem;color:var(--text-muted)">
-              ${esc(partner.university || 'Campus Student')} • ${isIncoming ? 'Incoming Proposal' : 'Sent Proposal'} • ${esc(timeAgo(b.updatedAt || b.createdAt))}
+            <div style="font-weight:800;font-size:0.95rem">${esc(partner.fullName)}</div>
+            <div style="font-size:0.78rem;color:var(--text-muted)">
+              ${esc(shortUni(partner.university) || 'Student')} • ${esc(timeAgo(b.updatedAt || b.createdAt))}
             </div>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <span class="chip ${b.mode === 'credits' ? 'chip-amber' : 'chip-teach'}">
-            ${b.mode === 'credits' ? `${icon('coins')} Time Credits` : `${icon('repeat')} Direct Swap`}
-          </span>
-          <span class="status-pill status-${esc(b.status)}">${esc(b.status)}</span>
-        </div>
+        <span class="status-pill status-${esc(b.status)}">${esc(b.status)}</span>
       </div>
 
       <div class="barter-exchange-banner">
         <div class="barter-side">
-          <small>${esc(leftLabel)}</small>
+          <small>${isIncoming ? 'Offers' : 'You Teach'}</small>
           <strong style="color:var(--sage)">${esc(leftVal)}</strong>
         </div>
-        <span style="color:var(--text-muted);padding:0 6px">${icon('exchange', '1.2rem')}</span>
+        <span style="color:var(--text-muted);padding:0 4px">${icon('exchange', '1.1rem')}</span>
         <div class="barter-side">
-          <small>${esc(rightLabel)}</small>
+          <small>${isIncoming ? 'Wants' : 'You Learn'}</small>
           <strong style="color:var(--cyan)">${esc(rightVal)}</strong>
         </div>
         <div style="margin-left:auto" class="meta-row">
-          <span>${icon('clock')} ${b.hours} hr${b.hours > 1 ? 's' : ''}</span>
+          <span>${icon('clock')} ${b.hours}h</span>
           ${b.scheduleNote ? `<span>${icon('calendar')} ${esc(b.scheduleNote)}</span>` : ''}
         </div>
       </div>
 
-      ${b.message ? `<p style="margin:0;color:var(--text-secondary);font-size:0.9rem">"${esc(b.message)}"</p>` : ''}
+      ${b.message ? `<p class="clamp-2" style="margin:0;color:var(--text-secondary);font-size:0.86rem">"${esc(b.message)}"</p>` : ''}
 
       <div class="barter-actions">${actions.join('')}</div>
     </article>

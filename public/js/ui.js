@@ -10,6 +10,21 @@ export function esc(val) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Turns verbose university names like "Bangladesh University of Engineering and Technology (BUET)"
+ * into crisp labels like "BUET" or "NU • Dhaka College" for clean cards.
+ */
+export function shortUni(uni = '') {
+  const s = String(uni || '').trim();
+  if (!s) return '';
+  if (s.startsWith('National University — ')) {
+    return `NU • ${s.slice('National University — '.length).replace(/\s*\([^)]*\)/g, '')}`;
+  }
+  const paren = s.match(/\(([A-Za-z0-9-]+)\)$/);
+  if (paren && s.length > 22) return paren[1];
+  return s.length > 26 ? `${s.slice(0, 24)}…` : s;
+}
+
 export function initials(name = '') {
   const parts = String(name).trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';
@@ -228,42 +243,38 @@ export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInst
   let activeGuide = isIOS ? 'ios' : 'android';
 
   openModal({
-    title: 'Download Barter Mobile App',
+    title: 'Get Barter App',
     bodyHtml: `
-      <div style="display:flex;align-items:center;gap:12px;padding:12px;border-radius:14px;background:var(--bg-surface-2);border:1px solid var(--border-subtle);margin-bottom:16px">
-        <img src="/assets/icon-192.png" alt="Barter App Icon" style="width:52px;height:52px;border-radius:13px;box-shadow:var(--shadow-sm);flex-shrink:0" />
+      <div style="display:flex;align-items:center;gap:12px;padding:12px;border-radius:14px;background:var(--bg-surface-2);border:1px solid var(--border-subtle);margin-bottom:14px">
+        <img src="/assets/icon-192.png" alt="Barter" style="width:48px;height:48px;border-radius:12px;flex-shrink:0" />
         <div style="min-width:0;flex:1">
-          <div style="font-weight:800;font-size:0.96rem">Barter Mobile App</div>
-          <div style="font-size:0.78rem;color:var(--text-secondary)">Full-screen • Offline shell • Instant launch</div>
-          <div class="chips" style="margin-top:6px">
-            <span class="chip chip-teach">Android &amp; iOS</span>
-            <span class="chip chip-amber">Lightweight</span>
-          </div>
+          <div style="font-weight:800;font-size:0.96rem">Barter</div>
+          <div style="font-size:0.78rem;color:var(--text-secondary)">Full-screen mobile app • Instant launch</div>
         </div>
       </div>
 
       ${
         isInstalled
-          ? `<div class="card" style="padding:14px;background:var(--sage-soft);border-color:var(--border-strong);text-align:center;margin-bottom:14px">
-               <strong>${icon('check')} Barter App is already installed on this device!</strong>
+          ? `<div class="card" style="padding:12px;background:var(--sage-soft);text-align:center;margin-bottom:14px;font-weight:700;font-size:0.88rem">
+               ${icon('check')} Installed on this device
              </div>`
           : hasNativePrompt
-            ? `<button type="button" class="btn btn-primary btn-lg btn-block" id="triggerNativeInstallBtn" style="margin-bottom:16px">
-                 ${icon('download')} Install Barter App Now
+            ? `<button type="button" class="btn btn-primary btn-lg btn-block" id="triggerNativeInstallBtn" style="margin-bottom:14px">
+                 ${icon('download')} Install Now
                </button>`
             : ''
       }
 
-      <div style="margin-bottom:12px">
-        <div class="tabs" id="installGuideTabs" style="margin-bottom:12px">
-          <button type="button" class="tab-btn ${activeGuide === 'android' ? 'active' : ''}" data-guide="android">Android (Chrome)</button>
-          <button type="button" class="tab-btn ${activeGuide === 'ios' ? 'active' : ''}" data-guide="ios">iPhone / iPad (Safari)</button>
+      <div style="margin-bottom:14px">
+        <div class="tabs" id="installGuideTabs" style="margin-bottom:10px">
+          <button type="button" class="tab-btn ${activeGuide === 'android' ? 'active' : ''}" data-guide="android">Android</button>
+          <button type="button" class="tab-btn ${activeGuide === 'ios' ? 'active' : ''}" data-guide="ios">iPhone</button>
         </div>
         <div id="installGuideContent"></div>
       </div>
 
       <div style="display:flex;justify-content:flex-end">
-        <button type="button" class="btn btn-ghost" data-close-modal>Close</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Close</button>
       </div>
     `,
     onMount(dialog) {
@@ -272,20 +283,18 @@ export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInst
       const renderGuide = () => {
         if (activeGuide === 'ios') {
           contentEl.innerHTML = `
-            <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:0.88rem;color:var(--text-secondary)">
-              <li>Open this website in <strong>Safari</strong> on your iPhone or iPad.</li>
-              <li>Tap the <strong>Share</strong> button at the bottom of Safari.</li>
-              <li>Scroll down and tap <strong>Add to Home Screen</strong> → tap <strong>Add</strong>.</li>
-              <li>Launch <strong>Barter</strong> from your home screen — it opens full-screen like a native app!</li>
+            <ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:0.86rem;color:var(--text-secondary)">
+              <li>Open in <strong>Safari</strong></li>
+              <li>Tap <strong>Share</strong> → <strong>Add to Home Screen</strong></li>
+              <li>Tap <strong>Add</strong></li>
             </ol>
           `;
         } else {
           contentEl.innerHTML = `
-            <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:0.88rem;color:var(--text-secondary)">
-              <li>Open this website in <strong>Google Chrome</strong>, <strong>Edge</strong>, or <strong>Samsung Internet</strong>.</li>
-              <li>${hasNativePrompt ? 'Tap the orange <strong>Install Barter App Now</strong> button above — or tap the menu (<strong>⋮</strong>) at the top right.' : 'Tap the browser menu (<strong>⋮</strong>) at the top right.'}</li>
-              <li>Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>) → confirm <strong>Install</strong>.</li>
-              <li><strong>Barter</strong> appears in your app drawer &amp; home screen with full-screen mobile fit!</li>
+            <ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:0.86rem;color:var(--text-secondary)">
+              <li>Open in <strong>Chrome</strong> or <strong>Edge</strong></li>
+              <li>Tap <strong>Install Now</strong> above (or menu <strong>⋮ → Install app</strong>)</li>
+              <li>Open <strong>Barter</strong> from your home screen</li>
             </ol>
           `;
         }
@@ -308,7 +317,7 @@ export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInst
           const accepted = await onNativeInstall();
           if (accepted) {
             closeModal();
-            showToast('Installing Barter App to your home screen!', 'success');
+            showToast('Installing Barter App...', 'success');
           } else {
             btn.disabled = false;
           }
@@ -394,32 +403,31 @@ export function openProposeBarterModal(peer, currentUser, onSuccess) {
   const defaultOffered = peer.match?.iTeachThem?.[0] || mySkills[0] || '';
 
   openModal({
-    title: `Propose Cashless Barter with ${peer.fullName}`,
+    title: `Swap with ${peer.fullName.split(' ')[0]}`,
     bodyHtml: `
       <form id="proposeBarterForm">
-        <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;padding:12px;border-radius:12px;background:var(--bg-surface-2);border:1px solid var(--border-subtle)">
-          ${renderAvatar(peer, 'md')}
-          <div>
-            <div style="font-weight:800">${esc(peer.fullName)}</div>
-            <div style="font-size:0.82rem;color:var(--text-muted)">${esc(peer.university || 'Campus Member')} • Teaches: ${esc(peerSkills.join(', ') || 'General')}</div>
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:12px;background:var(--bg-surface-2)">
+          ${renderAvatar(peer, 'sm')}
+          <div style="min-width:0">
+            <div style="font-weight:800;font-size:0.94rem">${esc(peer.fullName)}</div>
+            <div style="font-size:0.78rem;color:var(--text-muted)">${esc(shortUni(peer.university) || 'Student')}</div>
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">Exchange Mode (100% Cashless)</label>
           <div class="form-row">
-            <label class="card" style="padding:12px;cursor:pointer;display:flex;gap:8px;align-items:flex-start" id="modeDirectCard">
-              <input type="radio" name="mode" value="direct" checked style="margin-top:3px;accent-color:var(--accent)" />
+            <label class="card" style="padding:10px 12px;cursor:pointer;display:flex;gap:8px;align-items:center" id="modeDirectCard">
+              <input type="radio" name="mode" value="direct" checked style="accent-color:var(--accent)" />
               <div>
-                <div style="font-weight:700;font-size:0.88rem">Direct 1-to-1 Swap</div>
-                <div style="font-size:0.76rem;color:var(--text-muted)">Teach a skill in return. Zero credits spent + earn 1 bonus credit!</div>
+                <div style="font-weight:700;font-size:0.86rem">Direct Swap</div>
+                <div style="font-size:0.74rem;color:var(--text-muted)">1-on-1 • +1 bonus cr</div>
               </div>
             </label>
-            <label class="card" style="padding:12px;cursor:pointer;display:flex;gap:8px;align-items:flex-start" id="modeCreditsCard">
-              <input type="radio" name="mode" value="credits" style="margin-top:3px;accent-color:var(--accent)" />
+            <label class="card" style="padding:10px 12px;cursor:pointer;display:flex;gap:8px;align-items:center" id="modeCreditsCard">
+              <input type="radio" name="mode" value="credits" style="accent-color:var(--accent)" />
               <div>
-                <div style="font-weight:700;font-size:0.88rem">Barter Time Credits</div>
-                <div style="font-size:0.76rem;color:var(--text-muted)">Use earned credits (You have ${currentUser?.credits ?? 0} cr). 1 credit = 1 hour.</div>
+                <div style="font-weight:700;font-size:0.86rem">Use Credits</div>
+                <div style="font-size:0.74rem;color:var(--text-muted)">${currentUser?.credits ?? 0} cr left • 1 cr/hr</div>
               </div>
             </label>
           </div>
@@ -427,16 +435,16 @@ export function openProposeBarterModal(peer, currentUser, onSuccess) {
 
         <div class="form-row">
           <div class="form-group">
-            <label class="form-label" for="barterReqSkill">Skill I Want to Learn</label>
-            <input id="barterReqSkill" class="form-input" list="peerSkillSuggestions" value="${esc(defaultRequested)}" placeholder="e.g. React, Python" required />
+            <label class="form-label" for="barterReqSkill">Learn</label>
+            <input id="barterReqSkill" class="form-input" list="peerSkillSuggestions" value="${esc(defaultRequested)}" placeholder="e.g. React" required />
             <datalist id="peerSkillSuggestions">
               ${peerSkills.map((s) => `<option value="${esc(s)}"></option>`).join('')}
             </datalist>
           </div>
 
           <div class="form-group" id="offeredSkillWrap">
-            <label class="form-label" for="barterOfferSkill">Skill I Will Teach</label>
-            <input id="barterOfferSkill" class="form-input" list="mySkillSuggestions" value="${esc(defaultOffered)}" placeholder="e.g. Figma, Photoshop" required />
+            <label class="form-label" for="barterOfferSkill">Teach</label>
+            <input id="barterOfferSkill" class="form-input" list="mySkillSuggestions" value="${esc(defaultOffered)}" placeholder="e.g. Figma" required />
             <datalist id="mySkillSuggestions">
               ${mySkills.map((s) => `<option value="${esc(s)}"></option>`).join('')}
             </datalist>
@@ -445,28 +453,28 @@ export function openProposeBarterModal(peer, currentUser, onSuccess) {
 
         <div class="form-row">
           <div class="form-group">
-            <label class="form-label" for="barterHours">Session Duration (Hours)</label>
+            <label class="form-label" for="barterHours">Hours</label>
             <select id="barterHours" class="form-select">
-              <option value="1">1 hour</option>
-              <option value="2" selected>2 hours</option>
-              <option value="3">3 hours</option>
-              <option value="4">4 hours</option>
+              <option value="1">1 hr</option>
+              <option value="2" selected>2 hrs</option>
+              <option value="3">3 hrs</option>
+              <option value="4">4 hrs</option>
             </select>
           </div>
           <div class="form-group">
-            <label class="form-label" for="barterSchedule">Preferred Time / Format</label>
-            <input id="barterSchedule" class="form-input" placeholder="e.g. Friday 8 PM on Google Meet" />
+            <label class="form-label" for="barterSchedule">Preferred Time</label>
+            <input id="barterSchedule" class="form-input" placeholder="e.g. Fri 8 PM" />
           </div>
         </div>
 
         <div class="form-group" style="margin-bottom:0">
-          <label class="form-label" for="barterMessage">Personal Note</label>
-          <textarea id="barterMessage" class="form-textarea" rows="3" placeholder="Share what you'd like to focus on and how you can help them too..."></textarea>
+          <label class="form-label" for="barterMessage">Note (Optional)</label>
+          <textarea id="barterMessage" class="form-textarea" rows="2" placeholder="Quick message..."></textarea>
         </div>
 
-        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px">
-          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
-          <button type="submit" class="btn btn-primary" id="submitBarterBtn">${icon('exchange')} Send Barter Proposal</button>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary" id="submitBarterBtn">${icon('exchange')} Send Swap</button>
         </div>
       </form>
     `,

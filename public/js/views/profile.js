@@ -30,12 +30,11 @@ export async function renderProfile(container, ctx) {
       <div class="container page-shell">
         <div class="page-head">
           <div>
-            <h1 class="page-title">My Profile &amp; Skill Portfolio</h1>
-            <p class="page-subtitle">Keep your skills up to date for better cashless matches, track credits, and view peer reviews.</p>
+            <h1 class="page-title">Profile</h1>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="btn btn-primary btn-sm hide-when-installed" id="profileInstallAppBtn">${icon('download')} Download App</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="shareProfileBtn">${icon('share')} Invite / Share</button>
+            <button type="button" class="btn btn-primary btn-sm hide-when-installed" id="profileInstallAppBtn">${icon('download')} App</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="shareProfileBtn">${icon('share')} Share</button>
           </div>
         </div>
 
@@ -168,12 +167,7 @@ export async function renderProfile(container, ctx) {
 
             <section class="card" id="appearanceSettingsCard">
               <div class="section-bar" style="flex-wrap:wrap">
-                <div>
-                  <h2 style="display:flex;align-items:center;gap:8px">${icon('palette')} Appearance &amp; Color Themes</h2>
-                  <div style="font-size:0.82rem;color:var(--text-muted);margin-top:2px">
-                    Choose from ${THEMES.length} eye-friendly themes — saved automatically for this device.
-                  </div>
-                </div>
+                <h2 style="display:flex;align-items:center;gap:8px">${icon('palette')} Color Themes</h2>
                 <div class="tabs" id="themeFilterTabs">
                   <button type="button" class="tab-btn active" data-tfilter="all">All (${THEMES.length})</button>
                   <button type="button" class="tab-btn" data-tfilter="light">Light</button>
@@ -277,9 +271,8 @@ export async function renderProfile(container, ctx) {
               </div>
               <div class="theme-tile-foot">
                 <span class="theme-tile-name">${esc(t.name)}</span>
-                <span class="theme-tile-tag">${isActive ? 'Active' : esc(t.tag)}</span>
+                <span class="theme-tile-tag">${isActive ? 'On' : esc(t.tag)}</span>
               </div>
-              <div class="theme-tile-desc">${esc(t.desc)}</div>
             </button>
           `;
         })
