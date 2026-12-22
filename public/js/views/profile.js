@@ -60,12 +60,6 @@ export async function renderProfile(container, ctx) {
                 ).join('')}
               </div>
 
-              ${
-                avatarUrl
-                  ? `<button type="button" class="btn btn-ghost btn-sm" id="removeAvatarBtn" style="margin-bottom:10px">Use Initials Instead</button>`
-                  : ''
-              }
-
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding-top:14px;border-top:1px solid var(--border-subtle)">
                 <div>
                   <div style="font-weight:800;font-size:1.1rem;color:var(--amber)">${user.credits}</div>
@@ -336,12 +330,6 @@ export async function renderProfile(container, ctx) {
         container.querySelectorAll('#swatchRow .color-swatch').forEach((b) => b.classList.toggle('active', b === btn));
         refreshAvatarPreview();
       });
-    });
-
-    container.querySelector('#removeAvatarBtn')?.addEventListener('click', () => {
-      avatarUrl = '';
-      refreshAvatarPreview();
-      showToast('Avatar cleared — click Save Changes to apply.', 'info');
     });
 
     container.querySelector('#avatarFileInput').addEventListener('change', async (e) => {

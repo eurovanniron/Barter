@@ -779,7 +779,7 @@ async function renderCurrentRoute() {
 async function bootstrap() {
   applyTheme(state.theme);
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
   await Promise.all([refreshSession(), loadPulse()]);
   if (state.user) connectEvents();
