@@ -1,0 +1,75 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const IS_VERCEL = Boolean(process.env.VERCEL);
+
+function loadEnvFile() {
+  const envPath = path.join(ROOT_DIR, '.env');
+  if (!fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = line.slice(0, eqIdx).trim();
+    let val = line.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadEnvFile();
+
+function resolveJwtSecret() {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16) {
+    return process.env.JWT_SECRET.trim();
+  }
+  const secretFile = IS_VERCEL
+    ? '/tmp/.barter_jwt_secret'
+    : path.join(ROOT_DIR, 'data', '.jwt_secret');
+  try {
+    fs.mkdirSync(path.dirname(secretFile), { recursive: true });
+    if (fs.existsSync(secretFile)) {
+      return fs.readFileSync(secretFile, 'utf8').trim();
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return 'barter_fallback_dev_secret_please_set_JWT_SECRET';
+  }
+}
+
+function resolveDbPath() {
+  if (process.env.DB_PATH) {
+    return path.resolve(ROOT_DIR, process.env.DB_PATH);
+  }
+  if (IS_VERCEL) {
+    return '/tmp/barter.db';
+  }
+  return path.join(ROOT_DIR, 'data', 'barter.db');
+}
+
+const config = {
+  rootDir: ROOT_DIR,
+  publicDir: path.join(ROOT_DIR, 'public'),
+  port: Number(process.env.PORT) || 5000,
+  // Cloud hosts (Render, Koyeb, Railway, Docker) require binding to 0.0.0.0
+  host: process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1'),
+  dbPath: resolveDbPath(),
+  jwtSecret: resolveJwtSecret(),
+  seedDemoData: process.env.SEED_DEMO_DATA !== 'false',
+  tokenTtlSeconds: 60 * 60 * 24 * 7, // 7 days
+  isVercel: IS_VERCEL,
+};
+
+module.exports = config;
