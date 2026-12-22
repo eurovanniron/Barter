@@ -49,6 +49,18 @@ window.addEventListener('appinstalled', () => {
   renderShell();
 });
 
+window.addEventListener('offline', () => {
+  showToast('You are offline — changes will resume when back online.', 'info');
+});
+
+window.addEventListener('online', () => {
+  showToast('Back online!', 'success');
+  if (state.user) {
+    refreshSession().catch(() => {});
+    connectEvents();
+  }
+});
+
 function promptInstallApp() {
   const installed = isAppInstalled();
   const triggerNative = async () => {
@@ -222,7 +234,9 @@ function useDesktopRails(pathname) {
 
 function renderLeftRailHtml(currentPath) {
   const navItems = [...navItemsForUser(), { path: '/profile', label: 'Profile & Themes', icon: 'user' }];
-  const memberCount = state.pulse?.summary?.totalMembers || 8;
+  const memberCount = Number(state.pulse?.summary?.totalMembers || 0);
+  const memberLabel =
+    memberCount > 1 ? `${memberCount} Campus Peers` : memberCount === 1 ? '1 Campus Peer' : 'Cashless Campus Hub';
 
   return `
     <div class="rail-card" style="padding:10px">
@@ -252,7 +266,7 @@ function renderLeftRailHtml(currentPath) {
     <div class="rail-card" style="padding:12px 14px">
       <div style="display:flex;align-items:center;gap:8px;font-size:0.8rem;font-weight:700">
         <span class="live-dot"></span>
-        <span>${memberCount}+ Campus Peers</span>
+        <span>${memberLabel}</span>
       </div>
       ${
         !isAppInstalled()
@@ -278,35 +292,46 @@ function renderRightRailHtml() {
     daysText = diff > 0 ? `${diff}d left` : 'Closing soon';
   }
 
+  const feed = pulse.feed || [];
+  const trending = pulse.trendingSkills?.length
+    ? pulse.trendingSkills
+    : [{ name: 'React' }, { name: 'Figma' }, { name: 'Python' }, { name: 'Public Speaking' }, { name: 'Excel' }];
+
   return `
     <div class="rail-card">
       <div class="rail-card-title">
         <span style="display:inline-flex;align-items:center;gap:7px"><span class="live-dot"></span> Campus Pulse</span>
         <span style="font-size:0.72rem;color:var(--text-muted)">Live</span>
       </div>
-      <div class="pulse-list">
-        ${(pulse.feed || [])
-          .map(
-            (item) => `
-          <a class="pulse-item" href="${esc(item.link)}" data-link>
-            <div class="pulse-item-top">
-              <span>${esc(item.title)}</span>
-              <span class="status-pill status-${esc(item.tag)}" style="font-size:0.64rem;padding:2px 6px">${esc(item.tag)}</span>
-            </div>
-            <div class="pulse-item-text">${esc(item.text)}</div>
-          </a>`
-          )
-          .join('')}
-      </div>
+      ${
+        feed.length
+          ? `<div class="pulse-list">
+               ${feed
+                 .map(
+                   (item) => `
+                 <a class="pulse-item" href="${esc(item.link)}" data-link>
+                   <div class="pulse-item-top">
+                     <span>${esc(item.title)}</span>
+                     <span class="status-pill status-${esc(item.tag)}" style="font-size:0.64rem;padding:2px 6px">${esc(item.tag)}</span>
+                   </div>
+                   <div class="pulse-item-text">${esc(item.text)}</div>
+                 </a>`
+                 )
+                 .join('')}
+             </div>`
+          : `<div style="font-size:0.8rem;color:var(--text-muted);line-height:1.45">
+               No swaps posted yet — <a href="/explore" data-link style="color:var(--accent);font-weight:700">start the first swap</a> or <a href="/teams?create=1" data-link style="color:var(--accent);font-weight:700">form a team</a>.
+             </div>`
+      }
     </div>
 
     <div class="rail-card">
       <div class="rail-card-title">
-        <span>Trending Skills</span>
+        <span>${pulse.trendingSkills?.length ? 'Trending Skills' : 'Popular Skills'}</span>
         <a href="/explore" data-link style="font-size:0.74rem;color:var(--accent);font-weight:700">Explore</a>
       </div>
       <div class="chips">
-        ${(pulse.trendingSkills || [])
+        ${trending
           .map(
             (s) =>
               `<a class="chip chip-teach" href="/explore?skill=${encodeURIComponent(s.name)}" data-link>${esc(s.name)}</a>`
@@ -328,7 +353,15 @@ function renderRightRailHtml() {
              </div>
              <a class="btn btn-secondary btn-sm btn-block" href="/competitions" data-link>Open Competitions Hub</a>
            </div>`
-        : ''
+        : `<div class="rail-card">
+             <div class="rail-card-title">
+               <span>${icon('trophy')} Competitions</span>
+             </div>
+             <div style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:10px">
+               Know an upcoming hackathon or campus contest? Share it with peers!
+             </div>
+             <a class="btn btn-secondary btn-sm btn-block" href="/competitions" data-link>Post an Event</a>
+           </div>`
     }
   `;
 }

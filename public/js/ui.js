@@ -34,7 +34,7 @@ export function initials(name = '') {
 
 export function renderAvatar(user, size = 'sm') {
   const name = user?.fullName || 'Member';
-  const color = user?.avatarColor || '#10f5a0';
+  const color = user?.avatarColor || '#ea580c';
   if (user?.avatarUrl) {
     return `<span class="avatar avatar-${size}" style="background:${esc(color)}"><img src="${esc(user.avatarUrl)}" alt="${esc(name)}" /></span>`;
   }

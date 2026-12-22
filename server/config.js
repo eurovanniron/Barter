@@ -3,9 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const pkg = require('../package.json');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const IS_VERCEL = Boolean(process.env.VERCEL);
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER) || IS_VERCEL;
 
 function loadEnvFile() {
   const envPath = path.join(ROOT_DIR, '.env');
@@ -33,6 +35,9 @@ function resolveJwtSecret() {
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16) {
     return process.env.JWT_SECRET.trim();
   }
+  if (IS_PRODUCTION && process.env.NODE_ENV !== 'test') {
+    console.warn('[Barter WARNING] JWT_SECRET environment variable is missing or shorter than 16 chars.');
+  }
   const secretFile = IS_VERCEL
     ? '/tmp/.barter_jwt_secret'
     : path.join(ROOT_DIR, 'data', '.jwt_secret');
@@ -45,7 +50,7 @@ function resolveJwtSecret() {
     fs.writeFileSync(secretFile, generated, { mode: 0o600 });
     return generated;
   } catch {
-    return 'barter_fallback_dev_secret_please_set_JWT_SECRET';
+    return crypto.randomBytes(32).toString('hex');
   }
 }
 
@@ -60,6 +65,7 @@ function resolveDbPath() {
 }
 
 const config = {
+  appVersion: pkg.version || '2.0.0',
   rootDir: ROOT_DIR,
   publicDir: path.join(ROOT_DIR, 'public'),
   port: Number(process.env.PORT) || 5000,
@@ -69,9 +75,9 @@ const config = {
   tursoUrl: (process.env.TURSO_DATABASE_URL || '').trim(),
   tursoAuthToken: (process.env.TURSO_AUTH_TOKEN || '').trim(),
   jwtSecret: resolveJwtSecret(),
-  seedDemoData: process.env.SEED_DEMO_DATA !== 'false',
   tokenTtlSeconds: 60 * 60 * 24 * 7, // 7 days
   isVercel: IS_VERCEL,
+  isProduction: IS_PRODUCTION,
 };
 
 module.exports = config;

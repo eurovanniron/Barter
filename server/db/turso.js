@@ -80,6 +80,7 @@ class TursoClient {
       method: 'POST',
       headers,
       body: JSON.stringify({ baton, requests }),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) {

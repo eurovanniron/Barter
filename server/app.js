@@ -3,6 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const config = require('./config');
 const { initDb, getDb } = require('./db/connection');
 const { verifyToken } = require('./utils/crypto');
@@ -26,6 +27,8 @@ const MIME_TYPES = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -34,6 +37,9 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.xml', '.txt', '.svg']);
+const MEDIA_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.woff2']);
 
 const LEGACY_REDIRECTS = {
   '/index.html': '/',
@@ -46,6 +52,36 @@ const LEGACY_REDIRECTS = {
   '/team-create.html': '/teams?create=1',
   '/competitions.html': '/competitions',
 };
+
+const CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "worker-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+function isHttpsRequest(req) {
+  const proto = req.headers['x-forwarded-proto'] || '';
+  return proto.split(',')[0].trim() === 'https' || Boolean(req.socket?.encrypted);
+}
+
+function setSecurityHeaders(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', CSP_HEADER);
+  if (isHttpsRequest(req)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+}
 
 async function extractAuthUserId(req) {
   let token = null;
@@ -61,10 +97,15 @@ async function extractAuthUserId(req) {
   const payload = verifyToken(token, config.jwtSecret);
   if (!payload || !payload.userId) return null;
 
-  // Confirm user still exists
   const db = getDb();
-  const exists = await db.get('SELECT id FROM users WHERE id = ?', [payload.userId]);
-  return exists ? Number(exists.id) : null;
+  const exists = await db.get('SELECT id, token_version FROM users WHERE id = ?', [payload.userId]);
+  if (!exists) return null;
+
+  const dbVersion = Number(exists.token_version || 1);
+  const tokenVersion = Number(payload.tv || 1);
+  if (dbVersion !== tokenVersion) return null;
+
+  return Number(exists.id);
 }
 
 function requireAuth(req) {
@@ -73,7 +114,24 @@ function requireAuth(req) {
   }
 }
 
-function serveStaticFile(res, filePath) {
+function enforceSameOriginForCookies(req) {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+  if (req.headers.authorization) return;
+  const origin = req.headers.origin;
+  if (!origin) return;
+  try {
+    const originHost = new URL(origin).host;
+    if (originHost && req.headers.host && originHost !== req.headers.host) {
+      throw new HttpError(403, 'Cross-origin request blocked.');
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(403, 'Invalid request origin.');
+  }
+}
+
+function serveStaticFile(req, res, filePath) {
   const resolved = path.resolve(filePath);
   const publicRoot = path.resolve(config.publicDir);
   if (resolved !== publicRoot && !resolved.startsWith(publicRoot + path.sep)) {
@@ -81,20 +139,52 @@ function serveStaticFile(res, filePath) {
     res.end('Forbidden');
     return;
   }
-  fs.readFile(resolved, (err, content) => {
-    if (err) {
+  fs.stat(resolved, (statErr, stat) => {
+    if (statErr || !stat.isFile()) {
       res.writeHead(404);
       res.end('Not found');
       return;
     }
+
     const ext = path.extname(resolved).toLowerCase();
-    const isMedia = ['.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.woff2'].includes(ext);
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Content-Length': content.length,
-      'Cache-Control': isMedia ? 'public, max-age=86400' : 'no-cache',
+    const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+    const isMedia = MEDIA_EXTS.has(ext);
+    const cacheControl = isMedia ? 'public, max-age=86400' : 'no-cache';
+
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
+      res.end();
+      return;
+    }
+
+    fs.readFile(resolved, (err, content) => {
+      if (err) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      const headers = {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': cacheControl,
+        ETag: etag,
+      };
+
+      const acceptsGzip = /\bgzip\b/i.test(req.headers['accept-encoding'] || '');
+      if (acceptsGzip && COMPRESSIBLE_EXTS.has(ext) && content.length >= 1024) {
+        const compressed = zlib.gzipSync(content);
+        headers['Content-Encoding'] = 'gzip';
+        headers.Vary = 'Accept-Encoding';
+        headers['Content-Length'] = compressed.length;
+        res.writeHead(200, headers);
+        res.end(req.method === 'HEAD' ? undefined : compressed);
+        return;
+      }
+
+      headers['Content-Length'] = content.length;
+      res.writeHead(200, headers);
+      res.end(req.method === 'HEAD' ? undefined : content);
     });
-    res.end(content);
   });
 }
 
@@ -102,17 +192,40 @@ async function handleApiRequest(req, res, url) {
   await initDb();
   const method = req.method.toUpperCase();
   const pathname = url.pathname;
+
+  // Health probe (GET & HEAD) with live database connectivity check
+  if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
+    try {
+      const db = getDb();
+      await db.get('SELECT 1 AS ok');
+      return sendJson(res, 200, {
+        status: 'ok',
+        service: 'barter',
+        version: config.appVersion,
+        database: db.mode,
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      return sendJson(res, 503, {
+        status: 'degraded',
+        service: 'barter',
+        error: 'Database unreachable',
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
+  enforceSameOriginForCookies(req);
+
+  // Global write rate limit
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    rateLimit.check(req, 'api-write', { maxRequests: 90, windowMs: 60_000 });
+  }
+
   req.authUserId = await extractAuthUserId(req);
 
-  // Health & public stats
-  if (method === 'GET' && pathname === '/api/health') {
-    return sendJson(res, 200, {
-      status: 'ok',
-      service: 'barter',
-      database: getDb().mode,
-      timestamp: new Date().toISOString(),
-    });
-  }
+  // Public stats & pulse
   if (method === 'GET' && pathname === '/api/stats') {
     return userRoutes.handlePublicStats(req, res);
   }
@@ -123,36 +236,42 @@ async function handleApiRequest(req, res, url) {
   // Real-time SSE stream
   if (method === 'GET' && pathname === '/api/stream') {
     requireAuth(req);
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
     });
     res.write(`event: connected\ndata: ${JSON.stringify({ userId: req.authUserId })}\n\n`);
     events.subscribe(req.authUserId, res);
     return;
   }
 
-  // Auth routes (rate limited against brute-force / spam)
+  // Auth routes
   if (method === 'POST' && pathname === '/api/auth/register') {
-    rateLimit.check(req, 'auth-reg', { maxRequests: 15, windowMs: 15 * 60_000 });
+    rateLimit.check(req, 'auth-reg', { maxRequests: 12, windowMs: 15 * 60_000 });
     return authRoutes.handleRegister(req, res);
   }
   if (method === 'POST' && pathname === '/api/auth/login') {
     rateLimit.check(req, 'auth-login', { maxRequests: 25, windowMs: 15 * 60_000 });
     return authRoutes.handleLogin(req, res);
   }
-  if (method === 'POST' && pathname === '/api/auth/demo') {
-    rateLimit.check(req, 'auth-demo', { maxRequests: 30, windowMs: 15 * 60_000 });
-    return authRoutes.handleDemoLogin(req, res);
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    return authRoutes.handleLogout(req, res);
   }
-  if (method === 'POST' && pathname === '/api/auth/logout') return authRoutes.handleLogout(req, res);
+  if (method === 'POST' && pathname === '/api/auth/logout-all') {
+    requireAuth(req);
+    return authRoutes.handleLogoutAll(req, res);
+  }
   if (method === 'GET' && pathname === '/api/auth/me') {
     requireAuth(req);
     return authRoutes.handleMe(req, res);
   }
   if (method === 'PUT' && pathname === '/api/auth/password') {
     requireAuth(req);
+    rateLimit.check(req, 'auth-pass', { maxRequests: 10, windowMs: 15 * 60_000 });
     return authRoutes.handleChangePassword(req, res);
   }
   if (method === 'DELETE' && pathname === '/api/auth/account') {
@@ -264,6 +383,7 @@ async function handleApiRequest(req, res, url) {
   }
   if (method === 'POST' && match) {
     requireAuth(req);
+    rateLimit.check(req, 'chat-send', { maxRequests: 35, windowMs: 60_000 });
     return chatRoutes.handleSendMessage(req, res, match[1]);
   }
 
@@ -287,27 +407,31 @@ async function handleApiRequest(req, res, url) {
 
 function createRequestHandler() {
   return async (req, res) => {
+    const started = Date.now();
     try {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+      res._acceptsGzip = /\bgzip\b/i.test(req.headers['accept-encoding'] || '');
+      res._isHead = req.method.toUpperCase() === 'HEAD';
 
-      // Security headers
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-      res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+      setSecurityHeaders(req, res);
 
       if (url.pathname.startsWith('/api/')) {
         await handleApiRequest(req, res, url);
         return;
       }
 
-      // Redirect legacy .html routes cleanly
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { Allow: 'GET, HEAD' });
+        res.end('Method Not Allowed');
+        return;
+      }
+
       if (LEGACY_REDIRECTS[url.pathname]) {
         res.writeHead(302, { Location: LEGACY_REDIRECTS[url.pathname] });
         res.end();
         return;
       }
 
-      // Serve static asset if it exists in public/
       let cleanPath = '';
       try {
         cleanPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
@@ -319,13 +443,12 @@ function createRequestHandler() {
       if (cleanPath) {
         const candidate = path.join(config.publicDir, cleanPath);
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          serveStaticFile(res, candidate);
+          serveStaticFile(req, res, candidate);
           return;
         }
       }
 
-      // SPA fallback to public/index.html
-      serveStaticFile(res, path.join(config.publicDir, 'index.html'));
+      serveStaticFile(req, res, path.join(config.publicDir, 'index.html'));
     } catch (err) {
       if (res.headersSent) {
         try {
@@ -336,9 +459,11 @@ function createRequestHandler() {
         return;
       }
       if (err instanceof HttpError) {
-        sendJson(res, err.status, { error: err.message, details: err.details });
+        const extra = err.retryAfter ? { 'Retry-After': String(err.retryAfter) } : {};
+        sendJson(res, err.status, { error: err.message, details: err.details }, extra);
       } else {
-        console.error('[Barter Server Error]', err);
+        const ms = Date.now() - started;
+        console.error(`[Barter Error] ${req.method} ${req.url} (${ms}ms):`, err?.message || err);
         sendJson(res, 500, { error: 'Internal server error' });
       }
     }
@@ -346,7 +471,11 @@ function createRequestHandler() {
 }
 
 function createAppServer() {
-  return http.createServer(createRequestHandler());
+  const server = http.createServer(createRequestHandler());
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+  return server;
 }
 
 module.exports = { createAppServer, createRequestHandler };

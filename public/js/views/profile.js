@@ -10,9 +10,11 @@ import {
   showToast,
   mountTagEditor,
   openModal,
+  openConfirmModal,
   closeModal,
   shareContent,
 } from '../ui.js';
+import { wirePasswordToggles } from './auth.js';
 
 const SWATCHES = ['#ea580c', '#18181b', '#2e7d63', '#2563eb', '#be3e63', '#b3761b', '#7a528a'];
 
@@ -214,14 +216,23 @@ export async function renderProfile(container, ctx) {
                 <div class="form-row">
                   <div class="form-group">
                     <label class="form-label" for="curPass">Current Password</label>
-                    <input id="curPass" type="password" class="form-input" required />
+                    <div class="password-wrap">
+                      <input id="curPass" type="password" class="form-input" autocomplete="current-password" required />
+                      <button type="button" class="password-toggle" data-toggle-pass="curPass" aria-label="Show password">${icon('eye')}</button>
+                    </div>
                   </div>
                   <div class="form-group">
                     <label class="form-label" for="newPass">New Password</label>
-                    <input id="newPass" type="password" class="form-input" minlength="6" required />
+                    <div class="password-wrap">
+                      <input id="newPass" type="password" class="form-input" placeholder="Min 8 characters" autocomplete="new-password" minlength="8" maxlength="128" required />
+                      <button type="button" class="password-toggle" data-toggle-pass="newPass" aria-label="Show password">${icon('eye')}</button>
+                    </div>
                   </div>
                 </div>
-                <button type="submit" class="btn btn-secondary btn-sm">Update Password</button>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                  <button type="submit" class="btn btn-secondary btn-sm">Update Password</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="logoutAllBtn">${icon('logout')} Sign Out All Devices</button>
+                </div>
               </form>
 
               <div style="padding-top:16px;border-top:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
@@ -374,19 +385,38 @@ export async function renderProfile(container, ctx) {
       }
     });
 
+    wirePasswordToggles(container);
+
     container.querySelector('#passwordForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await api.changePassword({
+        const res = await api.changePassword({
           currentPassword: container.querySelector('#curPass').value,
           newPassword: container.querySelector('#newPass').value,
         });
         container.querySelector('#curPass').value = '';
         container.querySelector('#newPass').value = '';
-        showToast('Password updated successfully!', 'success');
+        showToast(res.message || 'Password updated successfully!', 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
+    });
+
+    container.querySelector('#logoutAllBtn')?.addEventListener('click', () => {
+      openConfirmModal({
+        title: 'Sign Out All Devices?',
+        message: 'This immediately ends all active Barter sessions on phones, tablets, and other browsers.',
+        confirmLabel: 'Sign Out Everywhere',
+        danger: true,
+        onConfirm: async () => {
+          await api.logoutAll();
+          ctx.disconnectEvents();
+          ctx.state.user = null;
+          ctx.renderShell();
+          showToast('Signed out from all devices.', 'info');
+          ctx.navigate('/login');
+        },
+      });
     });
 
     container.querySelector('#deleteAccountBtn').addEventListener('click', () => {

@@ -1,6 +1,14 @@
 'use strict';
 
+const { verifyPassword } = require('../utils/crypto');
+
 const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   full_name TEXT NOT NULL,
@@ -16,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
   learn_skills TEXT NOT NULL DEFAULT '[]',
   credits INTEGER NOT NULL DEFAULT 3,
   is_verified INTEGER NOT NULL DEFAULT 1,
+  token_version INTEGER NOT NULL DEFAULT 1,
   last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -155,8 +164,59 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_r
 CREATE INDEX IF NOT EXISTS idx_teams_status ON teams(status, is_public);
 `;
 
+const LEGACY_DEMO_EMAILS = [
+  'rahim@buet.ac.bd',
+  'sadia@du.ac.bd',
+  'tanvir@buet.ac.bd',
+  'nusrat@nsu.edu',
+  'farhan@bracu.ac.bd',
+  'tasnim@iut-dhaka.edu',
+  'mehedi@kuet.ac.bd',
+  'rafiq@nu.ac.bd',
+];
+
+async function runMigrations(db) {
+  // 1) Add token_version column safely for existing databases created prior to v2.1
+  const cols = await db.all('PRAGMA table_info(users)');
+  const hasTokenVersion = cols.some((c) => c.name === 'token_version');
+  if (!hasTokenVersion) {
+    await db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+  }
+
+  // 2) One-time surgical purge of legacy seeded demo accounts (only if still using demo password)
+  const purged = await db.get("SELECT value FROM app_meta WHERE key = 'demo_purged_v1'");
+  if (!purged) {
+    const placeholders = LEGACY_DEMO_EMAILS.map(() => '?').join(', ');
+    const candidates = await db.all(
+      `SELECT id, email, password_hash FROM users WHERE lower(email) IN (${placeholders})`,
+      LEGACY_DEMO_EMAILS
+    );
+    const confirmedIds = candidates
+      .filter((u) => verifyPassword('barter123', u.password_hash))
+      .map((u) => Number(u.id));
+
+    await db.transaction(async (tx) => {
+      for (const uid of confirmedIds) {
+        // Clean seeded competitions (ON DELETE SET NULL on competitions.created_by)
+        await tx.run('DELETE FROM competitions WHERE created_by = ?', [uid]);
+        // Deleting user cascades barters, credit_transactions, reviews, teams, messages, notifications
+        await tx.run('DELETE FROM users WHERE id = ?', [uid]);
+      }
+      await tx.run(
+        "INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('demo_purged_v1', ?, datetime('now'))",
+        [String(confirmedIds.length)]
+      );
+    });
+
+    if (confirmedIds.length > 0 && process.env.NODE_ENV !== 'test') {
+      console.log(`[Barter] Purged ${confirmedIds.length} legacy demo account(s) for clean production start.`);
+    }
+  }
+}
+
 async function initSchema(db) {
   await db.exec(SCHEMA_SQL);
+  await runMigrations(db);
 }
 
 module.exports = { initSchema, SCHEMA_SQL };

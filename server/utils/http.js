@@ -1,5 +1,7 @@
 'use strict';
 
+const zlib = require('node:zlib');
+
 class HttpError extends Error {
   constructor(status, message, details = null) {
     super(message);
@@ -9,14 +11,26 @@ class HttpError extends Error {
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
-  const body = JSON.stringify(data);
-  res.writeHead(status, {
+  const raw = Buffer.from(JSON.stringify(data), 'utf8');
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
     ...extraHeaders,
-  });
-  res.end(body);
+  };
+
+  if (res._acceptsGzip && raw.length >= 1024) {
+    const compressed = zlib.gzipSync(raw);
+    headers['Content-Encoding'] = 'gzip';
+    headers.Vary = 'Accept-Encoding';
+    headers['Content-Length'] = compressed.length;
+    res.writeHead(status, headers);
+    res.end(res._isHead ? undefined : compressed);
+    return;
+  }
+
+  headers['Content-Length'] = raw.length;
+  res.writeHead(status, headers);
+  res.end(res._isHead ? undefined : raw);
 }
 
 function parseCookies(req) {

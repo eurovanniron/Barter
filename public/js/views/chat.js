@@ -5,6 +5,7 @@ import {
   renderAvatar,
   timeAgo,
   showToast,
+  shareContent,
   openModal,
   closeModal,
   openProposeBarterModal,
@@ -246,6 +247,29 @@ export async function renderChat(container, ctx) {
     });
     try {
       const { peers } = await api.matches();
+      if (!peers.length) {
+        openModal({
+          title: 'Start a New Conversation',
+          bodyHtml: `
+            <div class="empty-state" style="border:0;padding:18px 8px">
+              <div class="empty-state-icon">${icon('users')}</div>
+              <h3>No other members yet</h3>
+              <p>Invite classmates to join Barter so you can message and swap skills.</p>
+              <button type="button" class="btn btn-primary btn-sm" id="chatInvitePeersBtn">${icon('share')} Share Barter Link</button>
+            </div>
+          `,
+          onMount(dialog) {
+            dialog.querySelector('#chatInvitePeersBtn')?.addEventListener('click', () => {
+              shareContent({
+                title: 'Join Barter',
+                text: 'Swap skills cashless with me on Barter!',
+                url: window.location.origin,
+              });
+            });
+          },
+        });
+        return;
+      }
       openModal({
         title: 'Start a New Conversation',
         bodyHtml: `

@@ -13,11 +13,6 @@ export function renderLogin(container, ctx) {
           <p>Swap skills &amp; build teams</p>
         </div>
 
-        <div class="demo-box">
-          <span style="font-weight:700">Quick preview?</span>
-          <button type="button" class="btn btn-primary btn-sm" id="quickDemoBtn">${icon('zap')} Try Demo</button>
-        </div>
-
         <form id="loginForm">
           <div class="form-group">
             <label class="form-label" for="loginEmail">Email Address</label>
@@ -38,28 +33,13 @@ export function renderLogin(container, ctx) {
         </form>
 
         <div class="auth-foot">
-          Don't have an account? <a href="/register" data-link>Join Barter</a>
+          New to Barter? <a href="/register" data-link>Create account</a>
         </div>
       </div>
     </section>
   `;
 
   wirePasswordToggles(container);
-
-  container.querySelector('#quickDemoBtn').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      await api.demoLogin();
-      await ctx.refreshSession();
-      ctx.connectEvents();
-      showToast('Welcome back, Rahim!', 'success');
-      ctx.navigate('/dashboard');
-    } catch (err) {
-      showToast(err.message, 'error');
-      btn.disabled = false;
-    }
-  });
 
   container.querySelector('#loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -81,6 +61,10 @@ export function renderLogin(container, ctx) {
 }
 
 export function renderRegister(container, ctx) {
+  const params = new URLSearchParams(window.location.search);
+  const prefillTeach = (params.get('teach') || '').trim();
+  const initialTeach = prefillTeach ? [prefillTeach.slice(0, 40)] : [];
+
   container.innerHTML = `
     <section class="auth-page">
       <div class="auth-card wide">
@@ -94,7 +78,7 @@ export function renderRegister(container, ctx) {
           <div class="form-row">
             <div class="form-group">
               <label class="form-label" for="regName">Full Name</label>
-              <input type="text" id="regName" class="form-input" placeholder="e.g. Ayesha Rahman" required minlength="2" />
+              <input type="text" id="regName" class="form-input" placeholder="e.g. Ayesha Rahman" autocomplete="name" required minlength="2" maxlength="80" />
             </div>
             <div class="form-group">
               <label class="form-label" for="regEmail">Email Address</label>
@@ -118,14 +102,18 @@ export function renderRegister(container, ctx) {
             <div class="form-group">
               <label class="form-label" for="regPassword">Password</label>
               <div class="password-wrap">
-                <input type="password" id="regPassword" class="form-input" placeholder="Min 6 characters" autocomplete="new-password" minlength="6" required />
+                <input type="password" id="regPassword" class="form-input" placeholder="Min 8 characters" autocomplete="new-password" minlength="8" maxlength="128" required />
                 <button type="button" class="password-toggle" data-toggle-pass="regPassword" aria-label="Show password">${icon('eye')}</button>
+              </div>
+              <div class="pass-meter" id="passMeter" style="display:none">
+                <div class="pass-meter-track"><div class="pass-meter-fill" id="passMeterFill"></div></div>
+                <span id="passMeterText"></span>
               </div>
             </div>
             <div class="form-group">
               <label class="form-label" for="regConfirm">Confirm Password</label>
               <div class="password-wrap">
-                <input type="password" id="regConfirm" class="form-input" placeholder="Re-type password" autocomplete="new-password" minlength="6" required />
+                <input type="password" id="regConfirm" class="form-input" placeholder="Re-type password" autocomplete="new-password" minlength="8" maxlength="128" required />
                 <button type="button" class="password-toggle" data-toggle-pass="regConfirm" aria-label="Show password">${icon('eye')}</button>
               </div>
             </div>
@@ -155,9 +143,35 @@ export function renderRegister(container, ctx) {
 
   wirePasswordToggles(container);
 
+  const passInput = container.querySelector('#regPassword');
+  const meterEl = container.querySelector('#passMeter');
+  const fillEl = container.querySelector('#passMeterFill');
+  const textEl = container.querySelector('#passMeterText');
+
+  passInput.addEventListener('input', () => {
+    const val = passInput.value;
+    if (!val) {
+      meterEl.style.display = 'none';
+      return;
+    }
+    meterEl.style.display = 'flex';
+    const score = passwordStrength(val);
+    const levels = [
+      { pct: '25%', color: 'var(--danger)', label: 'Too short' },
+      { pct: '50%', color: 'var(--amber)', label: 'Fair' },
+      { pct: '75%', color: 'var(--cyan)', label: 'Good' },
+      { pct: '100%', color: 'var(--sage)', label: 'Strong' },
+    ];
+    const lvl = levels[score];
+    fillEl.style.width = lvl.pct;
+    fillEl.style.background = lvl.color;
+    textEl.textContent = lvl.label;
+    textEl.style.color = lvl.color;
+  });
+
   const teachEditor = mountTagEditor(
     container.querySelector('#regTeachTags'),
-    [],
+    initialTeach,
     'chip-teach',
     'Type a skill & press Enter (e.g. Photoshop, Python, Excel)'
   );
@@ -170,8 +184,12 @@ export function renderRegister(container, ctx) {
 
   container.querySelector('#registerForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const password = container.querySelector('#regPassword').value;
+    const password = passInput.value;
     const confirm = container.querySelector('#regConfirm').value;
+    if (password.length < 8) {
+      showToast('Password must be at least 8 characters.', 'error');
+      return;
+    }
     if (password !== confirm) {
       showToast('Passwords do not match.', 'error');
       return;
@@ -200,7 +218,19 @@ export function renderRegister(container, ctx) {
   });
 }
 
-function wirePasswordToggles(root) {
+function passwordStrength(val) {
+  if (val.length < 8) return 0;
+  let pts = 0;
+  if (val.length >= 10) pts += 1;
+  if (/[A-Z]/.test(val) && /[a-z]/.test(val)) pts += 1;
+  if (/\d/.test(val)) pts += 1;
+  if (/[^A-Za-z0-9]/.test(val)) pts += 1;
+  if (pts >= 3) return 3;
+  if (pts >= 2) return 2;
+  return 1;
+}
+
+export function wirePasswordToggles(root) {
   root.querySelectorAll('[data-toggle-pass]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const inp = root.querySelector(`#${btn.dataset.togglePass}`);

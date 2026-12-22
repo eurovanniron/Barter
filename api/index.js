@@ -1,8 +1,6 @@
 'use strict';
 
-const config = require('../server/config');
 const { initDb } = require('../server/db/connection');
-const { seedDatabase } = require('../server/db/seed');
 const { createRequestHandler } = require('../server/app');
 
 let initPromise = null;
@@ -10,12 +8,7 @@ const handler = createRequestHandler();
 
 async function ensureReady() {
   if (!initPromise) {
-    initPromise = (async () => {
-      const db = await initDb();
-      if (config.seedDemoData) {
-        await seedDatabase(db);
-      }
-    })().catch((err) => {
+    initPromise = initDb().catch((err) => {
       initPromise = null;
       throw err;
     });

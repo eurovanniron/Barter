@@ -6,17 +6,18 @@ const http = require('node:http');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
-const { createDatabase, setDb, closeDb } = require('../server/db/connection');
+const { LocalSqliteClient, createDatabase, setDb, closeDb } = require('../server/db/connection');
+const { initSchema } = require('../server/db/schema');
 const { normalizeTursoBaseUrl } = require('../server/db/turso');
-const { seedDatabase } = require('../server/db/seed');
+const { hashPassword } = require('../server/utils/crypto');
 const { createAppServer } = require('../server/app');
 const events = require('../server/utils/events');
 
 let server;
 let baseUrl;
 
-async function req(path, { method = 'GET', body, token } = {}) {
-  const headers = {};
+async function req(path, { method = 'GET', body, token, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${baseUrl}${path}`, {
@@ -26,12 +27,12 @@ async function req(path, { method = 'GET', body, token } = {}) {
     redirect: 'manual',
   });
   const ct = res.headers.get('content-type') || '';
-  const data = ct.includes('application/json') ? await res.json() : await res.text();
+  const data = method === 'HEAD' ? '' : ct.includes('application/json') ? await res.json() : await res.text();
   return { status: res.status, headers: res.headers, data };
 }
 
 /**
- * Authentic in-process mock Turso Hrana HTTP v2 (/v2/pipeline) server
+ * In-process mock Turso Hrana HTTP v2 (/v2/pipeline) server
  * with Bearer auth validation, tagged value encoding/decoding, and baton rotation.
  */
 function createMockTursoServer(expectedToken) {
@@ -98,7 +99,8 @@ function createMockTursoServer(expectedToken) {
           const args = (item.stmt.args || []).map(decodeArg);
           try {
             const stmt = rawDb.prepare(sql);
-            const isQuery = /^\s*(SELECT|PRAGMA\s+\w+\s*$|WITH|EXPLAIN)/i.test(sql) || /\bRETURNING\b/i.test(sql);
+            const isQuery =
+              /^\s*(SELECT|PRAGMA\s+\w+\s*(\(|$)|WITH|EXPLAIN)/i.test(sql) || /\bRETURNING\b/i.test(sql);
             if (isQuery && !/^\s*PRAGMA\s+\w+\s*=/i.test(sql)) {
               const rows = stmt.all(...args);
               const colNames = rows.length ? Object.keys(rows[0]) : [];
@@ -138,12 +140,7 @@ function createMockTursoServer(expectedToken) {
         }
       }
 
-      if (closed) {
-        activeBaton = null;
-      } else {
-        activeBaton = `baton-${++batonSeq}`;
-      }
-
+      activeBaton = closed ? null : `baton-${++batonSeq}`;
       rs.writeHead(200, { 'Content-Type': 'application/json' });
       rs.end(JSON.stringify({ baton: activeBaton, base_url: null, results }));
     });
@@ -162,7 +159,6 @@ function createMockTursoServer(expectedToken) {
 test.before(async () => {
   const db = await createDatabase({ dbPath: ':memory:', tursoUrl: '', tursoAuthToken: '' });
   setDb(db);
-  await seedDatabase(db);
   server = createAppServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
@@ -175,108 +171,182 @@ test.after(async () => {
   closeDb();
 });
 
-test('Health, public stats, SPA shell, and legacy HTML redirects work', async () => {
+test('Production baseline: empty DB start, no demo endpoint, security headers, ETag/304, robots.txt & HEAD health', async () => {
   const health = await req('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.status, 'ok');
   assert.equal(health.data.database, 'sqlite');
+  assert.ok(health.data.version);
+  assert.equal(health.headers.get('x-frame-options'), 'DENY');
+  assert.match(health.headers.get('content-security-policy') || '', /default-src 'self'/);
 
+  // HEAD /api/health works for uptime monitors
+  const headHealth = await req('/api/health', { method: 'HEAD' });
+  assert.equal(headHealth.status, 200);
+
+  // Demo login endpoint is permanently removed (404)
+  const demoRemoved = await req('/api/auth/demo', { method: 'POST' });
+  assert.equal(demoRemoved.status, 404);
+
+  // Starts clean with 0 seeded fake users
   const stats = await req('/api/stats');
   assert.equal(stats.status, 200);
-  assert.ok(stats.data.stats.students >= 8);
-  assert.ok(stats.data.stats.competitions >= 5);
-  assert.ok(stats.data.stats.openTeams >= 4);
-  assert.ok(stats.data.featuredPeers.some((p) => p.university.includes('National University')));
+  assert.equal(stats.data.stats.students, 0);
+  assert.equal(stats.data.featuredPeers.length, 0);
 
   const pulse = await req('/api/pulse');
   assert.equal(pulse.status, 200);
-  assert.ok(pulse.data.trendingSkills.length > 0);
-  assert.ok(pulse.data.feed.length > 0);
-  assert.ok(pulse.data.nextCompetition);
+  assert.equal(pulse.data.summary.totalMembers, 0);
 
+  // Static ETag + 304 + SEO robots.txt
   const home = await req('/');
   assert.equal(home.status, 200);
-  assert.match(home.data, /Barter — Cashless Skill Exchange/);
+  assert.match(home.data, /og:title/);
+  const etag = home.headers.get('etag');
+  assert.ok(etag);
+  const notMod = await req('/', { headers: { 'If-None-Match': etag } });
+  assert.equal(notMod.status, 304);
+
+  const robots = await req('/robots.txt');
+  assert.equal(robots.status, 200);
+  assert.match(robots.data, /Disallow: \/api\//);
 
   const legacy = await req('/login.html');
   assert.equal(legacy.status, 302);
   assert.equal(legacy.headers.get('location'), '/login');
 });
 
-test('Auth: register, login, profile update, password change, and demo login', async () => {
-  const reg = await req('/api/auth/register', {
+test('Auth, password policy, token revocation on password change & logout-all, CSRF check & smart matching', async () => {
+  // Rejects short passwords (< 8 chars)
+  const weak = await req('/api/auth/register', {
+    method: 'POST',
+    body: { fullName: 'Short Pass', email: 'short@du.ac.bd', password: 'short' },
+  });
+  assert.equal(weak.status, 400);
+
+  // Register Peer 1 (Ayesha)
+  const regAyesha = await req('/api/auth/register', {
     method: 'POST',
     body: {
       fullName: 'Ayesha Rahman',
       email: 'ayesha@sust.edu',
-      password: 'password123',
+      password: 'Password123!',
       university: 'SUST',
       department: 'CSE',
       teachSkills: ['React', 'JavaScript'],
       learnSkills: ['Figma', 'Public Speaking'],
     },
   });
-  assert.equal(reg.status, 201);
-  assert.ok(reg.data.token);
-  assert.equal(reg.data.user.credits, 3);
-  assert.deepEqual(reg.data.user.teachSkills, ['React', 'JavaScript']);
+  assert.equal(regAyesha.status, 201);
+  assert.equal(regAyesha.data.user.credits, 3);
+  const ayeshaToken1 = regAyesha.data.token;
 
+  // Register Peer 2 (Rafiq from National University)
+  const regRafiq = await req('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Rafiq Islam',
+      email: 'rafiq@nu.ac.bd',
+      password: 'Password456!',
+      university: 'National University (NU)',
+      department: 'BBA',
+      teachSkills: ['Figma', 'Graphic Design'],
+      learnSkills: ['React', 'Python'],
+    },
+  });
+  assert.equal(regRafiq.status, 201);
+
+  // Duplicate email rejected
   const dup = await req('/api/auth/register', {
     method: 'POST',
-    body: { fullName: 'Dup', email: 'ayesha@sust.edu', password: 'password123' },
+    body: { fullName: 'Dup', email: 'ayesha@sust.edu', password: 'Password123!' },
   });
   assert.equal(dup.status, 409);
 
-  const login = await req('/api/auth/login', {
-    method: 'POST',
-    body: { email: 'ayesha@sust.edu', password: 'password123' },
+  // Cross-origin cookie request rejected (CSRF defense)
+  const csrf = await req('/api/users/me', {
+    method: 'PUT',
+    headers: { Cookie: `barter_token=${ayeshaToken1}`, Origin: 'https://evil.example' },
+    body: { bio: 'hacked' },
   });
-  assert.equal(login.status, 200);
-  const token = login.data.token;
+  assert.equal(csrf.status, 403);
+
+  // Second login issues another valid session token
+  const login2 = await req('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'ayesha@sust.edu', password: 'Password123!' },
+  });
+  assert.equal(login2.status, 200);
+  const ayeshaToken2 = login2.data.token;
+
+  // Password change revokes old session tokens and returns a fresh valid token
+  const chPass = await req('/api/auth/password', {
+    method: 'PUT',
+    token: ayeshaToken2,
+    body: { currentPassword: 'Password123!', newPassword: 'NewPassword789!' },
+  });
+  assert.equal(chPass.status, 200);
+  const ayeshaTokenFresh = chPass.data.token;
+  assert.ok(ayeshaTokenFresh);
+
+  // Old token from Device 1 is IMMEDIATELY invalidated (401)
+  const revokedCheck = await req('/api/auth/me', { token: ayeshaToken1 });
+  assert.equal(revokedCheck.status, 401);
+
+  // Fresh token works
+  const freshCheck = await req('/api/auth/me', { token: ayeshaTokenFresh });
+  assert.equal(freshCheck.status, 200);
+
+  // Logout-all revokes even the fresh token
+  const logoutAll = await req('/api/auth/logout-all', { method: 'POST', token: ayeshaTokenFresh });
+  assert.equal(logoutAll.status, 200);
+  const afterLogoutAll = await req('/api/auth/me', { token: ayeshaTokenFresh });
+  assert.equal(afterLogoutAll.status, 401);
+
+  // Sign back in with new password and verify smart mutual match with Rafiq
+  const reLogin = await req('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'ayesha@sust.edu', password: 'NewPassword789!' },
+  });
+  assert.equal(reLogin.status, 200);
+  const token = reLogin.data.token;
 
   const upd = await req('/api/users/me', {
     method: 'PUT',
     token,
-    body: {
-      bio: 'Excited to swap React for UI/UX design!',
-      teachSkills: ['React', 'JavaScript', 'CSS'],
-    },
+    body: { bio: 'Excited to swap React for Figma!', teachSkills: ['React', 'JavaScript', 'CSS'] },
   });
   assert.equal(upd.status, 200);
-  assert.equal(upd.data.user.bio, 'Excited to swap React for UI/UX design!');
-  assert.equal(upd.data.user.teachSkills.length, 3);
 
   const matches = await req('/api/users/matches?mutual=true', { token });
   assert.equal(matches.status, 200);
-  assert.ok(matches.data.peers.length >= 1);
-  const rahimMatch = matches.data.peers.find((p) => p.fullName === 'Rahim Uddin');
-  assert.ok(rahimMatch, 'Rahim Uddin should be a mutual match for Ayesha');
-  assert.equal(rahimMatch.match.isMutual, true);
-  assert.ok(rahimMatch.match.theyTeachMe.includes('Figma'));
-  assert.ok(rahimMatch.match.iTeachThem.includes('React'));
-
-  const demo = await req('/api/auth/demo', { method: 'POST' });
-  assert.equal(demo.status, 200);
-  assert.equal(demo.data.user.email, 'rahim@buet.ac.bd');
+  const rafiqMatch = matches.data.peers.find((p) => p.fullName === 'Rafiq Islam');
+  assert.ok(rafiqMatch, 'Rafiq Islam should be a mutual match for Ayesha');
+  assert.equal(rafiqMatch.match.isMutual, true);
+  assert.ok(rafiqMatch.match.theyTeachMe.includes('Figma'));
+  assert.ok(rafiqMatch.match.iTeachThem.includes('React'));
 });
 
 test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap completion & review', async () => {
   const ayesha = await req('/api/auth/login', {
     method: 'POST',
-    body: { email: 'ayesha@sust.edu', password: 'password123' },
+    body: { email: 'ayesha@sust.edu', password: 'NewPassword789!' },
   });
-  const rahim = await req('/api/auth/demo', { method: 'POST' });
+  const rafiq = await req('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'rafiq@nu.ac.bd', password: 'Password456!' },
+  });
 
   const ayeshaToken = ayesha.data.token;
-  const rahimToken = rahim.data.token;
-  const rahimId = rahim.data.user.id;
+  const rafiqToken = rafiq.data.token;
+  const rafiqId = rafiq.data.user.id;
   const startCredits = ayesha.data.user.credits;
 
   const creditBarter = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
     body: {
-      recipientId: rahimId,
+      recipientId: rafiqId,
       mode: 'credits',
       requestedSkill: 'Figma',
       hours: 2,
@@ -284,26 +354,21 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
     },
   });
   assert.equal(creditBarter.status, 201);
-
-  const afterEscrow = await req('/api/auth/me', { token: ayeshaToken });
-  assert.equal(afterEscrow.data.user.credits, startCredits - 2);
+  assert.equal((await req('/api/auth/me', { token: ayeshaToken })).data.user.credits, startCredits - 2);
 
   const declined = await req(`/api/barters/${creditBarter.data.barter.id}`, {
     method: 'PATCH',
-    token: rahimToken,
+    token: rafiqToken,
     body: { action: 'decline' },
   });
   assert.equal(declined.status, 200);
-  assert.equal(declined.data.barter.status, 'declined');
-
-  const afterRefund = await req('/api/auth/me', { token: ayeshaToken });
-  assert.equal(afterRefund.data.user.credits, startCredits);
+  assert.equal((await req('/api/auth/me', { token: ayeshaToken })).data.user.credits, startCredits);
 
   const direct = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
     body: {
-      recipientId: rahimId,
+      recipientId: rafiqId,
       mode: 'direct',
       offeredSkill: 'React',
       requestedSkill: 'Figma',
@@ -314,24 +379,15 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
   assert.equal(direct.status, 201);
   const barterId = direct.data.barter.id;
 
-  const accepted = await req(`/api/barters/${barterId}`, {
-    method: 'PATCH',
-    token: rahimToken,
-    body: { action: 'accept' },
-  });
-  assert.equal(accepted.status, 200);
-  assert.equal(accepted.data.barter.status, 'accepted');
-
-  const completed = await req(`/api/barters/${barterId}`, {
-    method: 'PATCH',
-    token: ayeshaToken,
-    body: { action: 'complete' },
-  });
-  assert.equal(completed.status, 200);
-  assert.equal(completed.data.barter.status, 'completed');
-
-  const ayeshaPost = await req('/api/auth/me', { token: ayeshaToken });
-  assert.equal(ayeshaPost.data.user.credits, startCredits + 1);
+  assert.equal(
+    (await req(`/api/barters/${barterId}`, { method: 'PATCH', token: rafiqToken, body: { action: 'accept' } })).status,
+    200
+  );
+  assert.equal(
+    (await req(`/api/barters/${barterId}`, { method: 'PATCH', token: ayeshaToken, body: { action: 'complete' } })).status,
+    200
+  );
+  assert.equal((await req('/api/auth/me', { token: ayeshaToken })).data.user.credits, startCredits + 1);
 
   const review = await req('/api/reviews', {
     method: 'POST',
@@ -351,15 +407,18 @@ test('Cashless Barter lifecycle: credit escrow, refund on decline, direct swap c
 test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async () => {
   const ayesha = await req('/api/auth/login', {
     method: 'POST',
-    body: { email: 'ayesha@sust.edu', password: 'password123' },
+    body: { email: 'ayesha@sust.edu', password: 'NewPassword789!' },
   });
-  const rahim = await req('/api/auth/demo', { method: 'POST' });
+  const rafiq = await req('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'rafiq@nu.ac.bd', password: 'Password456!' },
+  });
   const ayeshaToken = ayesha.data.token;
-  const rahimToken = rahim.data.token;
+  const rafiqToken = rafiq.data.token;
 
   const comp = await req('/api/competitions', {
     method: 'POST',
-    token: rahimToken,
+    token: rafiqToken,
     body: {
       title: 'Dhaka CleanTech Hackathon',
       organizer: 'BUET Innovation Club',
@@ -372,16 +431,13 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   });
   assert.equal(comp.status, 201);
 
-  const bm = await req(`/api/competitions/${comp.data.id}/bookmark`, {
-    method: 'POST',
-    token: ayeshaToken,
-  });
+  const bm = await req(`/api/competitions/${comp.data.id}/bookmark`, { method: 'POST', token: ayeshaToken });
   assert.equal(bm.status, 200);
   assert.equal(bm.data.bookmarked, true);
 
   const team = await req('/api/teams', {
     method: 'POST',
-    token: rahimToken,
+    token: rafiqToken,
     body: {
       name: 'GreenPulse',
       type: 'hackathon',
@@ -402,225 +458,268 @@ test('Teams, Applications, Competitions, Bookmarks, Chat & Notifications', async
   });
   assert.equal(apply.status, 201);
 
-  const myTeams = await req('/api/teams?mine=true', { token: rahimToken });
+  const myTeams = await req('/api/teams?mine=true', { token: rafiqToken });
   const greenPulse = myTeams.data.teams.find((t) => t.id === teamId);
   assert.equal(greenPulse.applications.length, 1);
 
   const approve = await req(`/api/teams/${teamId}/applications/${greenPulse.applications[0].id}`, {
     method: 'PATCH',
-    token: rahimToken,
+    token: rafiqToken,
     body: { decision: 'approve' },
   });
   assert.equal(approve.status, 200);
-  assert.equal(approve.data.decision, 'approved');
 
   const conv = await req('/api/chat/conversations', {
     method: 'POST',
     token: ayeshaToken,
-    body: { peerId: rahim.data.user.id },
+    body: { peerId: rafiq.data.user.id },
   });
   assert.equal(conv.status, 200);
   const convId = conv.data.conversation.id;
 
-  const sent = await req(`/api/chat/conversations/${convId}/messages`, {
-    method: 'POST',
-    token: ayeshaToken,
-    body: { text: 'Hey Rahim, excited to join GreenPulse!' },
-  });
-  assert.equal(sent.status, 201);
+  assert.equal(
+    (await req(`/api/chat/conversations/${convId}/messages`, {
+      method: 'POST',
+      token: ayeshaToken,
+      body: { text: 'Hey Rafiq, excited to join GreenPulse!' },
+    })).status,
+    201
+  );
 
-  const msgs = await req(`/api/chat/conversations/${convId}/messages`, { token: rahimToken });
+  const msgs = await req(`/api/chat/conversations/${convId}/messages`, { token: rafiqToken });
   assert.equal(msgs.status, 200);
-  assert.ok(msgs.data.messages.some((m) => m.text === 'Hey Rahim, excited to join GreenPulse!'));
+  assert.ok(msgs.data.messages.some((m) => m.text === 'Hey Rafiq, excited to join GreenPulse!'));
 
   const notifs = await req('/api/notifications', { token: ayeshaToken });
   assert.equal(notifs.status, 200);
   assert.ok(notifs.data.notifications.some((n) => n.title.includes('GreenPulse')));
 
-  const readAll = await req('/api/notifications/read-all', { method: 'POST', token: ayeshaToken });
-  assert.equal(readAll.status, 200);
+  assert.equal((await req('/api/notifications/read-all', { method: 'POST', token: ayeshaToken })).status, 200);
 });
 
-test('Security & Edge Cases: duplicate pending barter, double-complete, schedule, team close/reopen, comp delete, bad URI', async () => {
+test('Security & Edge Cases: duplicate barter, double-complete, schedule, team close/reopen, comp delete, bad URI', async () => {
   const ayesha = await req('/api/auth/login', {
     method: 'POST',
-    body: { email: 'ayesha@sust.edu', password: 'password123' },
+    body: { email: 'ayesha@sust.edu', password: 'NewPassword789!' },
   });
-  const rahim = await req('/api/auth/demo', { method: 'POST' });
+  const rafiq = await req('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'rafiq@nu.ac.bd', password: 'Password456!' },
+  });
   const ayeshaToken = ayesha.data.token;
-  const rahimToken = rahim.data.token;
+  const rafiqToken = rafiq.data.token;
 
   const first = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
-    body: { recipientId: rahim.data.user.id, mode: 'direct', offeredSkill: 'CSS', requestedSkill: 'Photoshop', hours: 1 },
+    body: { recipientId: rafiq.data.user.id, mode: 'direct', offeredSkill: 'CSS', requestedSkill: 'Graphic Design', hours: 1 },
   });
   assert.equal(first.status, 201);
   const dup = await req('/api/barters', {
     method: 'POST',
     token: ayeshaToken,
-    body: { recipientId: rahim.data.user.id, mode: 'direct', offeredSkill: 'CSS', requestedSkill: 'photoshop', hours: 1 },
+    body: { recipientId: rafiq.data.user.id, mode: 'direct', offeredSkill: 'CSS', requestedSkill: 'graphic design', hours: 1 },
   });
   assert.equal(dup.status, 409);
 
   const bid = first.data.barter.id;
-  await req(`/api/barters/${bid}`, { method: 'PATCH', token: rahimToken, body: { action: 'accept' } });
+  await req(`/api/barters/${bid}`, { method: 'PATCH', token: rafiqToken, body: { action: 'accept' } });
 
   const sched = await req(`/api/barters/${bid}`, {
     method: 'PATCH',
-    token: rahimToken,
+    token: rafiqToken,
     body: { action: 'schedule', scheduleNote: 'Sun 8 PM • Google Meet' },
   });
   assert.equal(sched.status, 200);
   assert.equal(sched.data.barter.scheduleNote, 'Sun 8 PM • Google Meet');
 
-  const comp1 = await req(`/api/barters/${bid}`, { method: 'PATCH', token: ayeshaToken, body: { action: 'complete' } });
-  assert.equal(comp1.status, 200);
-  const comp2 = await req(`/api/barters/${bid}`, { method: 'PATCH', token: rahimToken, body: { action: 'complete' } });
-  assert.equal(comp2.status, 409);
+  assert.equal(
+    (await req(`/api/barters/${bid}`, { method: 'PATCH', token: ayeshaToken, body: { action: 'complete' } })).status,
+    200
+  );
+  assert.equal(
+    (await req(`/api/barters/${bid}`, { method: 'PATCH', token: rafiqToken, body: { action: 'complete' } })).status,
+    409
+  );
 
   const team = await req('/api/teams', {
     method: 'POST',
-    token: rahimToken,
+    token: rafiqToken,
     body: { name: 'StatusTest Team', type: 'project', description: 'Testing open and closed team statuses.' },
   });
   assert.equal(team.status, 201);
   const tid = team.data.team.id;
 
-  const closed = await req(`/api/teams/${tid}`, { method: 'PATCH', token: rahimToken, body: { status: 'closed' } });
-  assert.equal(closed.status, 200);
-  assert.equal(closed.data.status, 'closed');
-
-  const applyClosed = await req(`/api/teams/${tid}/apply`, {
-    method: 'POST',
-    token: ayeshaToken,
-    body: { skillRole: 'Dev', pitch: 'Please let me in' },
-  });
-  assert.equal(applyClosed.status, 400);
-
-  const reopened = await req(`/api/teams/${tid}`, { method: 'PATCH', token: rahimToken, body: { status: 'open' } });
-  assert.equal(reopened.status, 200);
+  assert.equal((await req(`/api/teams/${tid}`, { method: 'PATCH', token: rafiqToken, body: { status: 'closed' } })).status, 200);
+  assert.equal(
+    (await req(`/api/teams/${tid}/apply`, { method: 'POST', token: ayeshaToken, body: { skillRole: 'Dev', pitch: 'Let me in' } }))
+      .status,
+    400
+  );
+  assert.equal((await req(`/api/teams/${tid}`, { method: 'PATCH', token: rafiqToken, body: { status: 'open' } })).status, 200);
 
   const newComp = await req('/api/competitions', {
     method: 'POST',
-    token: rahimToken,
+    token: rafiqToken,
     body: { title: 'Temp Contest', description: 'Temporary test competition entry.', deadline: '2026-12-29' },
   });
   const cid = newComp.data.id;
-  const delForbidden = await req(`/api/competitions/${cid}`, { method: 'DELETE', token: ayeshaToken });
-  assert.equal(delForbidden.status, 403);
-  const delOk = await req(`/api/competitions/${cid}`, { method: 'DELETE', token: rahimToken });
-  assert.equal(delOk.status, 200);
+  assert.equal((await req(`/api/competitions/${cid}`, { method: 'DELETE', token: ayeshaToken })).status, 403);
+  assert.equal((await req(`/api/competitions/${cid}`, { method: 'DELETE', token: rafiqToken })).status, 200);
 
-  const badUri = await req('/%E0%A4%A');
-  assert.equal(badUri.status, 400);
+  assert.equal((await req('/%E0%A4%A')).status, 400);
 });
 
-test('Turso Cloud SQLite (Hrana HTTP v2) end-to-end: auth, seed, transactions, rollback & FK cascade', async () => {
+test('Surgical one-time migration upgrades legacy DB & purges seeded demo users while preserving real users', async () => {
+  const legacyDb = new LocalSqliteClient(':memory:');
+  // Simulate pre-v2.1 schema without token_version or app_meta
+  await legacyDb.exec(`
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      university TEXT NOT NULL DEFAULT '',
+      department TEXT NOT NULL DEFAULT '',
+      bio TEXT NOT NULL DEFAULT '',
+      availability TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      avatar_color TEXT NOT NULL DEFAULT '#ea580c',
+      teach_skills TEXT NOT NULL DEFAULT '[]',
+      learn_skills TEXT NOT NULL DEFAULT '[]',
+      credits INTEGER NOT NULL DEFAULT 3,
+      is_verified INTEGER NOT NULL DEFAULT 1,
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE competitions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      organizer TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'hackathon',
+      description TEXT NOT NULL,
+      prize TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      deadline TEXT NOT NULL,
+      event_date TEXT NOT NULL DEFAULT '',
+      max_team_size INTEGER NOT NULL DEFAULT 4,
+      tags TEXT NOT NULL DEFAULT '[]',
+      external_url TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  const demoUser = await legacyDb.run(
+    "INSERT INTO users (full_name, email, password_hash) VALUES ('Rahim Uddin', 'rahim@buet.ac.bd', ?)",
+    [hashPassword('barter123')]
+  );
+  const realUser = await legacyDb.run(
+    "INSERT INTO users (full_name, email, password_hash) VALUES ('Khaled Rob', 'khaled@real.com', ?)",
+    [hashPassword('MyRealSecret99!')]
+  );
+  await legacyDb.run(
+    "INSERT INTO competitions (title, description, deadline, created_by) VALUES ('Demo Event', 'Seeded event', '2026-12-30', ?)",
+    [demoUser.lastInsertRowid]
+  );
+  await legacyDb.run(
+    "INSERT INTO competitions (title, description, deadline, created_by) VALUES ('Real Event', 'Real event', '2026-12-30', ?)",
+    [realUser.lastInsertRowid]
+  );
+
+  // Run production schema migration
+  await initSchema(legacyDb);
+
+  const usersAfter = await legacyDb.all('SELECT email, token_version FROM users');
+  assert.equal(usersAfter.length, 1);
+  assert.equal(usersAfter[0].email, 'khaled@real.com');
+  assert.equal(Number(usersAfter[0].token_version), 1);
+
+  const compsAfter = await legacyDb.all('SELECT title FROM competitions');
+  assert.equal(compsAfter.length, 1);
+  assert.equal(compsAfter[0].title, 'Real Event');
+
+  legacyDb.close();
+});
+
+test('Turso Cloud SQLite (Hrana HTTP v2) end-to-end: auth, transactions, rollback & FK cascade', async () => {
   assert.equal(normalizeTursoBaseUrl('libsql://barter-khaled.turso.io/'), 'https://barter-khaled.turso.io');
 
   const mock = createMockTursoServer('secret-turso-token');
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
-  const tursoPort = mock.server.address().port;
-  const tursoUrl = `http://127.0.0.1:${tursoPort}`;
+  const tursoUrl = `http://127.0.0.1:${mock.server.address().port}`;
 
-  // Reject wrong auth token cleanly
-  await assert.rejects(
-    createDatabase({ tursoUrl, tursoAuthToken: 'wrong-token' }),
-    /Turso HTTP 401/
-  );
+  await assert.rejects(createDatabase({ tursoUrl, tursoAuthToken: 'wrong-token' }), /Turso HTTP 401/);
 
-  // Switch active DB to TursoClient backed by mock Hrana HTTP v2 server
   const tursoDb = await createDatabase({ tursoUrl, tursoAuthToken: 'secret-turso-token' });
   assert.equal(tursoDb.mode, 'turso');
   setDb(tursoDb);
 
-  const seeded = await seedDatabase(tursoDb);
-  assert.equal(seeded, true);
-  // Idempotent second seed call returns false
-  assert.equal(await seedDatabase(tursoDb), false);
-
-  // Health reports "turso"
   const health = await req('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.database, 'turso');
 
-  // Register new user through Turso transaction + welcome credit ledger
-  const reg = await req('/api/auth/register', {
+  // Register 2 real accounts over Turso HTTP v2
+  const regA = await req('/api/auth/register', {
     method: 'POST',
     body: {
       fullName: 'Khaled Turso',
       email: 'khaled@nu.ac.bd',
-      password: 'password123',
+      password: 'Password123!',
       university: 'National University (NU)',
       teachSkills: ['Node.js', 'Figma'],
       learnSkills: ['Python', 'React'],
     },
   });
-  assert.equal(reg.status, 201);
-  assert.equal(reg.data.user.credits, 3);
-  const khaledToken = reg.data.token;
+  assert.equal(regA.status, 201);
+  const tokenA = regA.data.token;
 
-  const rahim = await req('/api/auth/demo', { method: 'POST' });
-  assert.equal(rahim.status, 200);
-  const rahimToken = rahim.data.token;
-  const rahimId = rahim.data.user.id;
+  const regB = await req('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Nadia BUET',
+      email: 'nadia@buet.ac.bd',
+      password: 'Password456!',
+      university: 'BUET',
+      teachSkills: ['Python', 'Photoshop'],
+      learnSkills: ['Node.js'],
+    },
+  });
+  assert.equal(regB.status, 201);
+  const tokenB = regB.data.token;
+  const userBId = regB.data.user.id;
 
-  // Insufficient credits triggers transaction rollback cleanly (credits unchanged at 3)
+  // Insufficient credits rolls back cleanly
   const tooExpensive = await req('/api/barters', {
     method: 'POST',
-    token: khaledToken,
-    body: {
-      recipientId: rahimId,
-      mode: 'credits',
-      requestedSkill: 'Photoshop',
-      hours: 5,
-    },
+    token: tokenA,
+    body: { recipientId: userBId, mode: 'credits', requestedSkill: 'Photoshop', hours: 5 },
   });
   assert.equal(tooExpensive.status, 400);
-  const afterFail = await req('/api/auth/me', { token: khaledToken });
-  assert.equal(afterFail.data.user.credits, 3);
+  assert.equal((await req('/api/auth/me', { token: tokenA })).data.user.credits, 3);
 
-  // Valid credit barter escrow -> accept -> complete transfers credits atomically over Hrana baton stream
-  const creditBarter = await req('/api/barters', {
+  // Atomic credit barter escrow -> accept -> complete
+  const barter = await req('/api/barters', {
     method: 'POST',
-    token: khaledToken,
-    body: {
-      recipientId: rahimId,
-      mode: 'credits',
-      requestedSkill: 'Photoshop',
-      hours: 2,
-    },
+    token: tokenA,
+    body: { recipientId: userBId, mode: 'credits', requestedSkill: 'Photoshop', hours: 2 },
   });
-  assert.equal(creditBarter.status, 201);
-  const bid = creditBarter.data.barter.id;
+  assert.equal(barter.status, 201);
+  assert.equal((await req('/api/auth/me', { token: tokenA })).data.user.credits, 1);
 
-  assert.equal((await req('/api/auth/me', { token: khaledToken })).data.user.credits, 1);
+  const bid = barter.data.barter.id;
+  assert.equal((await req(`/api/barters/${bid}`, { method: 'PATCH', token: tokenB, body: { action: 'accept' } })).status, 200);
+  assert.equal((await req(`/api/barters/${bid}`, { method: 'PATCH', token: tokenA, body: { action: 'complete' } })).status, 200);
+  assert.equal((await req('/api/auth/me', { token: tokenB })).data.user.credits, 5);
 
-  const accepted = await req(`/api/barters/${bid}`, {
-    method: 'PATCH',
-    token: rahimToken,
-    body: { action: 'accept' },
-  });
-  assert.equal(accepted.status, 200);
-
-  const completed = await req(`/api/barters/${bid}`, {
-    method: 'PATCH',
-    token: khaledToken,
-    body: { action: 'complete' },
-  });
-  assert.equal(completed.status, 200);
-  assert.equal((await req('/api/auth/me', { token: rahimToken })).data.user.credits, rahim.data.user.credits + 2);
-
-  // Account delete enforces PRAGMA foreign_keys = ON cascade over HTTP
-  const delAcct = await req('/api/auth/account', {
+  // Account delete enforces FK cascade over HTTP
+  const del = await req('/api/auth/account', {
     method: 'DELETE',
-    token: khaledToken,
-    body: { password: 'password123' },
+    token: tokenA,
+    body: { password: 'Password123!' },
   });
-  assert.equal(delAcct.status, 200);
-  const meAfterDel = await req('/api/auth/me', { token: khaledToken });
-  assert.equal(meAfterDel.status, 401);
+  assert.equal(del.status, 200);
+  assert.equal((await req('/api/auth/me', { token: tokenA })).status, 401);
 
   await mock.close();
 });

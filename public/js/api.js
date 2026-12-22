@@ -43,8 +43,8 @@ export const api = {
   me: () => request('/api/auth/me'),
   register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
   login: (payload) => request('/api/auth/login', { method: 'POST', body: payload }),
-  demoLogin: () => request('/api/auth/demo', { method: 'POST' }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
+  logoutAll: () => request('/api/auth/logout-all', { method: 'POST' }),
   changePassword: (payload) => request('/api/auth/password', { method: 'PUT', body: payload }),
   deleteAccount: (payload) => request('/api/auth/account', { method: 'DELETE', body: payload }),
 

@@ -6,6 +6,7 @@ import {
   renderAvatar,
   showToast,
   timeAgo,
+  shareContent,
   openProposeBarterModal,
   openPeerProfileModal,
 } from '../ui.js';
@@ -151,9 +152,12 @@ export async function renderDashboard(container, ctx) {
                      </div>`
                   : `<div class="empty-state">
                        <div class="empty-state-icon">${icon('compass')}</div>
-                       <h3>Add skills to match</h3>
-                       <p>List what you teach &amp; want to learn.</p>
-                       <a class="btn btn-primary btn-sm" href="/profile" data-link>Edit Skills</a>
+                       <h3>No peers matched yet</h3>
+                       <p>Add your skills or invite a classmate to make your first cashless swap.</p>
+                       <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+                         <button type="button" class="btn btn-primary btn-sm" id="dashInviteBtn">${icon('share')} Invite Peers</button>
+                         <a class="btn btn-secondary btn-sm" href="/profile" data-link>Edit Skills</a>
+                       </div>
                      </div>`
               }
             </section>
@@ -255,6 +259,14 @@ export async function renderDashboard(container, ctx) {
 
     container.querySelectorAll('[data-view-peer]').forEach((el) => {
       el.addEventListener('click', () => openPeerProfileModal(Number(el.dataset.viewPeer), ctx));
+    });
+
+    container.querySelector('#dashInviteBtn')?.addEventListener('click', () => {
+      shareContent({
+        title: 'Join me on Barter',
+        text: `Trade skills cashless with me on Barter (${me.teachSkills.slice(0, 2).join(', ') || 'campus skill swaps'})!`,
+        url: window.location.origin,
+      });
     });
 
     container.querySelectorAll('[data-quick-barter]').forEach((btn) => {

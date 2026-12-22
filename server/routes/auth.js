@@ -6,16 +6,19 @@ const { hashPassword, verifyPassword, signToken } = require('../utils/crypto');
 const { HttpError, sendJson, makeCookieHeader, readJsonBody } = require('../utils/http');
 const { cleanString, normalizeSkillList, isValidEmail } = require('../utils/validate');
 const { serializeUser } = require('../utils/users');
+const rateLimit = require('../utils/rateLimit');
 
 const AVATAR_COLORS = ['#ea580c', '#18181b', '#2e7d63', '#3a648c', '#b3761b', '#7a528a', '#c4454d'];
+const MIN_PASSWORD_LENGTH = 8;
 
 function isHttpsRequest(req) {
   const proto = req.headers['x-forwarded-proto'] || '';
   return proto.split(',')[0].trim() === 'https' || Boolean(req.socket?.encrypted);
 }
 
-async function issueSession(req, res, db, userRow, status = 200) {
-  const token = signToken({ userId: Number(userRow.id) }, config.jwtSecret, config.tokenTtlSeconds);
+async function issueSession(req, res, db, userRow, status = 200, extraBody = {}) {
+  const tv = Number(userRow.token_version || 1);
+  const token = signToken({ userId: Number(userRow.id), tv }, config.jwtSecret, config.tokenTtlSeconds);
   const cookie = makeCookieHeader('barter_token', token, {
     maxAge: config.tokenTtlSeconds,
     httpOnly: true,
@@ -28,9 +31,19 @@ async function issueSession(req, res, db, userRow, status = 200) {
     {
       token,
       user: await serializeUser(db, userRow, { includeEmail: true }),
+      ...extraBody,
     },
     { 'Set-Cookie': cookie }
   );
+}
+
+function clearSessionCookie(req) {
+  return makeCookieHeader('barter_token', '', {
+    maxAge: 0,
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isHttpsRequest(req),
+  });
 }
 
 async function handleRegister(req, res) {
@@ -45,7 +58,12 @@ async function handleRegister(req, res) {
 
   if (fullName.length < 2) throw new HttpError(400, 'Full name must be at least 2 characters.');
   if (!isValidEmail(email)) throw new HttpError(400, 'Please provide a valid email address.');
-  if (password.length < 6) throw new HttpError(400, 'Password must be at least 6 characters.');
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    throw new HttpError(400, `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+  }
+  if (password.length > 128) {
+    throw new HttpError(400, 'Password must be 128 characters or fewer.');
+  }
 
   const db = getDb();
   const existing = await db.get('SELECT id FROM users WHERE email = ?', [email]);
@@ -58,8 +76,8 @@ async function handleRegister(req, res) {
     const info = await tx.run(
       `INSERT INTO users (
         full_name, email, password_hash, university, department,
-        avatar_color, teach_skills, learn_skills, credits, is_verified
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 3, 1)`,
+        avatar_color, teach_skills, learn_skills, credits, is_verified, token_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 3, 1, 1)`,
       [
         fullName,
         email,
@@ -78,7 +96,7 @@ async function handleRegister(req, res) {
     );
     await tx.run(
       `INSERT INTO notifications (user_id, type, title, body, link, is_read)
-       VALUES (?, 'system', 'Welcome to Barter!', 'You received 3 starter Barter Credits. Propose your first cashless swap!', '/dashboard', 0)`,
+       VALUES (?, 'system', 'Welcome to Barter!', 'You received 3 starter Barter Credits. Complete your skills and propose your first cashless swap!', '/dashboard', 0)`,
       [id]
     );
     return id;
@@ -97,6 +115,9 @@ async function handleLogin(req, res) {
     throw new HttpError(400, 'Please enter both email and password.');
   }
 
+  // Per-account brute-force protection in addition to IP rate limit
+  rateLimit.checkKey(`auth-login-email:${email}`, { maxRequests: 15, windowMs: 15 * 60_000 });
+
   const db = getDb();
   const userRow = await db.get('SELECT * FROM users WHERE email = ?', [email]);
   if (!userRow || !verifyPassword(password, userRow.password_hash)) {
@@ -107,24 +128,19 @@ async function handleLogin(req, res) {
   await issueSession(req, res, db, userRow);
 }
 
-async function handleDemoLogin(req, res) {
-  const db = getDb();
-  const userRow =
-    (await db.get('SELECT * FROM users WHERE email = ?', ['rahim@buet.ac.bd'])) ||
-    (await db.get('SELECT * FROM users ORDER BY id ASC LIMIT 1'));
-  if (!userRow) throw new HttpError(404, 'No demo account available. Please register a new account.');
-  await db.run("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?", [userRow.id]);
-  await issueSession(req, res, db, userRow);
+function handleLogout(req, res) {
+  sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie(req) });
 }
 
-function handleLogout(req, res) {
-  const cookie = makeCookieHeader('barter_token', '', {
-    maxAge: 0,
-    httpOnly: true,
-    sameSite: 'Lax',
-    secure: isHttpsRequest(req),
-  });
-  sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+async function handleLogoutAll(req, res) {
+  const db = getDb();
+  await db.run('UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?', [req.authUserId]);
+  sendJson(
+    res,
+    200,
+    { ok: true, message: 'Signed out from all devices.' },
+    { 'Set-Cookie': clearSessionCookie(req) }
+  );
 }
 
 async function handleMe(req, res) {
@@ -159,8 +175,11 @@ async function handleChangePassword(req, res) {
   const body = await readJsonBody(req);
   const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
   const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
-  if (newPassword.length < 6) {
-    throw new HttpError(400, 'New password must be at least 6 characters.');
+  if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    throw new HttpError(400, `New password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+  }
+  if (newPassword.length > 128) {
+    throw new HttpError(400, 'New password must be 128 characters or fewer.');
   }
 
   const db = getDb();
@@ -169,8 +188,16 @@ async function handleChangePassword(req, res) {
     throw new HttpError(400, 'Current password is incorrect.');
   }
 
-  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(newPassword), req.authUserId]);
-  sendJson(res, 200, { ok: true, message: 'Password updated successfully.' });
+  // Rotate password hash AND revoke all existing tokens on other devices
+  await db.run(
+    'UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?',
+    [hashPassword(newPassword), req.authUserId]
+  );
+  const updated = await db.get('SELECT * FROM users WHERE id = ?', [req.authUserId]);
+  await issueSession(req, res, db, updated, 200, {
+    ok: true,
+    message: 'Password updated. All other sessions have been signed out.',
+  });
 }
 
 async function handleDeleteAccount(req, res) {
@@ -184,20 +211,14 @@ async function handleDeleteAccount(req, res) {
   }
 
   await db.run('DELETE FROM users WHERE id = ?', [req.authUserId]);
-  const cookie = makeCookieHeader('barter_token', '', {
-    maxAge: 0,
-    httpOnly: true,
-    sameSite: 'Lax',
-    secure: isHttpsRequest(req),
-  });
-  sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+  sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie(req) });
 }
 
 module.exports = {
   handleRegister,
   handleLogin,
-  handleDemoLogin,
   handleLogout,
+  handleLogoutAll,
   handleMe,
   handleChangePassword,
   handleDeleteAccount,
