@@ -1,9 +1,15 @@
-const CACHE_NAME = 'barter-shell-v12';
+const CACHE_NAME = 'barter-pwa-v6';
 const SHELL_ASSETS = [
+  '/',
   '/manifest.json',
   '/assets/icon.svg',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
+  '/assets/icon-maskable-512.png',
+  '/assets/apple-touch-icon.png',
+  '/css/tokens.css',
+  '/css/base.css',
+  '/css/pages.css',
 ];
 
 self.addEventListener('install', (event) => {
@@ -25,13 +31,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
-  if (url.origin !== self.location.origin) return;
 
-  // Always fetch fresh network copy (bypass stale HTTP cache) so deploys show immediately
+  // Network-first for HTML & JS so latest changes load right away; offline cache fallback
   event.respondWith(
-    fetch(event.request, { cache: 'no-cache' })
+    fetch(event.request)
       .then((res) => {
-        if (res.ok && !url.pathname.endsWith('.js')) {
+        if (res.ok && url.origin === self.location.origin) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(event.request, copy)).catch(() => {});
         }

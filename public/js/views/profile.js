@@ -88,6 +88,23 @@ export async function renderProfile(container, ctx) {
             </div>
 
             <div class="card">
+              <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+                <img src="/assets/icon-192.png" alt="Barter Mobile App" style="width:44px;height:44px;border-radius:11px;box-shadow:var(--shadow-sm)" />
+                <div>
+                  <div style="font-weight:800;font-size:0.94rem">Barter Mobile App</div>
+                  <div style="font-size:0.78rem;color:var(--text-muted)">
+                    ${ctx.isAppInstalled() ? 'Installed & running fullscreen ✓' : 'Fullscreen app for Android & iOS (< 1 MB)'}
+                  </div>
+                </div>
+              </div>
+              ${
+                ctx.isAppInstalled()
+                  ? `<span class="chip chip-teach">${icon('check')} Installed on Device</span>`
+                  : `<button type="button" class="btn btn-primary btn-sm btn-block hide-when-installed" data-install-app>${icon('download')} Download Mobile App</button>`
+              }
+            </div>
+
+            <div class="card">
               <div class="section-bar">
                 <h3>${icon('coins')} Credit Ledger</h3>
                 <span class="chip chip-amber">${user.credits} cr</span>

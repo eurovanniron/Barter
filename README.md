@@ -2,7 +2,7 @@
 
 **Barter** is a production-ready, mobile-first installable PWA (Progressive Web App) for cashless peer-to-peer skill exchange, hackathon team formation, and student competitions across 180+ Bangladeshi universities.
 
-Built by [Khaled Bin A. Rob](https://khaled-blush.vercel.app/).
+Built by [Khaled Bin A. Rob](https://khaledbinarob.onrender.com/).
 
 ## Production Features
 

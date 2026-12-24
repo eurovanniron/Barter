@@ -69,7 +69,7 @@ export async function renderLanding(container, ctx) {
                 : `<a class="btn btn-primary btn-lg" href="/register" data-link>${icon('sparkles')} Join</a>
                    <a class="btn btn-secondary btn-lg" href="/login" data-link>${icon('user')} Sign In</a>`
             }
-            <button type="button" class="btn btn-ghost btn-lg hide-when-installed" id="heroDownloadAppBtn">${icon('download')} App</button>
+            <button type="button" class="btn btn-ghost btn-lg hide-when-installed" id="heroDownloadAppBtn">${icon('download')} Download App</button>
           </div>
 
           <div class="hero-stats">
@@ -230,7 +230,7 @@ export async function renderLanding(container, ctx) {
                 : `<a class="btn btn-primary" href="/register" data-link>${icon('sparkles')} Join</a>
                    <a class="btn btn-secondary" href="/login" data-link>${icon('user')} Sign In</a>`
             }
-            <button type="button" class="btn btn-ghost hide-when-installed" id="ctaDownloadAppBtn">${icon('smartphone')} Get App</button>
+            <button type="button" class="btn btn-ghost hide-when-installed" id="ctaDownloadAppBtn">${icon('smartphone')} Download Mobile App</button>
           </div>
         </div>
       </div>

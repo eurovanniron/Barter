@@ -492,10 +492,15 @@ function renderShell() {
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center">
         <strong style="color:var(--text-primary)">Barter</strong>
         <span>• Cashless Peer-to-Peer Skill Exchange</span>
+        ${
+          !isAppInstalled()
+            ? `<button type="button" class="btn btn-ghost btn-sm hide-when-installed" data-install-app style="padding:4px 10px;min-height:auto;font-size:0.78rem">${icon('download')} Download App</button>`
+            : ''
+        }
       </div>
       <div class="footer-credit">
         <span>Built by</span>
-        <a class="credit-link" href="https://khaled-blush.vercel.app/" target="_blank" rel="noopener noreferrer">Khaled Bin A. Rob</a>
+        <a class="credit-link" href="https://khaledbinarob.onrender.com/" target="_blank" rel="noopener noreferrer">Khaled Bin A. Rob</a>
       </div>
     </div>
   `;
