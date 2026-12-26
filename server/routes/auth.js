@@ -6,6 +6,7 @@ const { hashPassword, verifyPassword, signToken } = require('../utils/crypto');
 const { HttpError, sendJson, makeCookieHeader, readJsonBody } = require('../utils/http');
 const { cleanString, normalizeSkillList, isValidEmail } = require('../utils/validate');
 const { serializeUser } = require('../utils/users');
+const { getClientIp } = require('../utils/ip');
 const rateLimit = require('../utils/rateLimit');
 
 const AVATAR_COLORS = ['#ea580c', '#18181b', '#2e7d63', '#3a648c', '#b3761b', '#7a528a', '#c4454d'];
@@ -71,13 +72,15 @@ async function handleRegister(req, res) {
 
   const passwordHash = hashPassword(password);
   const avatarColor = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+  const clientIp = getClientIp(req);
+  const isAdmin = email === config.adminEmail ? 1 : 0;
 
   const userId = await db.transaction(async (tx) => {
     const info = await tx.run(
       `INSERT INTO users (
         full_name, email, password_hash, university, department,
-        avatar_color, teach_skills, learn_skills, credits, is_verified, token_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 3, 1, 1)`,
+        avatar_color, teach_skills, learn_skills, credits, is_verified, is_admin, token_version, signup_ip, last_ip
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 3, 1, ?, 1, ?, ?)`,
       [
         fullName,
         email,
@@ -87,6 +90,9 @@ async function handleRegister(req, res) {
         avatarColor,
         JSON.stringify(teachSkills),
         JSON.stringify(learnSkills),
+        isAdmin,
+        clientIp,
+        clientIp,
       ]
     );
     const id = Number(info.lastInsertRowid);
@@ -124,7 +130,8 @@ async function handleLogin(req, res) {
     throw new HttpError(401, 'Invalid email or password.');
   }
 
-  await db.run("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?", [userRow.id]);
+  const clientIp = getClientIp(req);
+  await db.run("UPDATE users SET last_ip = ?, last_seen_at = datetime('now') WHERE id = ?", [clientIp, userRow.id]);
   await issueSession(req, res, db, userRow);
 }
 

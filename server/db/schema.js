@@ -24,7 +24,10 @@ CREATE TABLE IF NOT EXISTS users (
   learn_skills TEXT NOT NULL DEFAULT '[]',
   credits INTEGER NOT NULL DEFAULT 3,
   is_verified INTEGER NOT NULL DEFAULT 1,
+  is_admin INTEGER NOT NULL DEFAULT 0,
   token_version INTEGER NOT NULL DEFAULT 1,
+  signup_ip TEXT NOT NULL DEFAULT '',
+  last_ip TEXT NOT NULL DEFAULT '',
   last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -155,6 +158,54 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS page_views (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip_address TEXT NOT NULL,
+  visitor_id TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  path TEXT NOT NULL DEFAULT '/',
+  referrer TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  device_type TEXT NOT NULL DEFAULT 'desktop',
+  os TEXT NOT NULL DEFAULT '',
+  browser TEXT NOT NULL DEFAULT '',
+  country TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS app_downloads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip_address TEXT NOT NULL,
+  visitor_id TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  platform TEXT NOT NULL DEFAULT 'unknown',
+  event_type TEXT NOT NULL DEFAULT 'install',
+  source TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '',
+  browser TEXT NOT NULL DEFAULT '',
+  country TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS site_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  reviewer_name TEXT NOT NULL,
+  reviewer_email TEXT NOT NULL DEFAULT '',
+  reviewer_role TEXT NOT NULL DEFAULT '',
+  rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+  comment TEXT NOT NULL,
+  ip_address TEXT NOT NULL DEFAULT '',
+  admin_reply TEXT NOT NULL DEFAULT '',
+  admin_replied_at TEXT NOT NULL DEFAULT '',
+  admin_replied_by TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'hidden')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_barter_requester ON barter_requests(requester_id);
 CREATE INDEX IF NOT EXISTS idx_barter_recipient ON barter_requests(recipient_id);
 CREATE INDEX IF NOT EXISTS idx_barter_status ON barter_requests(status);
@@ -162,6 +213,12 @@ CREATE INDEX IF NOT EXISTS idx_reviews_reviewee ON reviews(reviewee_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
 CREATE INDEX IF NOT EXISTS idx_teams_status ON teams(status, is_public);
+CREATE INDEX IF NOT EXISTS idx_page_views_created ON page_views(created_at);
+CREATE INDEX IF NOT EXISTS idx_page_views_ip ON page_views(ip_address, created_at);
+CREATE INDEX IF NOT EXISTS idx_page_views_visitor ON page_views(visitor_id);
+CREATE INDEX IF NOT EXISTS idx_app_downloads_created ON app_downloads(created_at);
+CREATE INDEX IF NOT EXISTS idx_app_downloads_ip ON app_downloads(ip_address);
+CREATE INDEX IF NOT EXISTS idx_site_reviews_status ON site_reviews(status, created_at);
 `;
 
 const LEGACY_DEMO_EMAILS = [
@@ -176,11 +233,20 @@ const LEGACY_DEMO_EMAILS = [
 ];
 
 async function runMigrations(db) {
-  // 1) Add token_version column safely for existing databases created prior to v2.1
+  // 1) Add new columns safely for existing databases created prior to v2.2
   const cols = await db.all('PRAGMA table_info(users)');
-  const hasTokenVersion = cols.some((c) => c.name === 'token_version');
-  if (!hasTokenVersion) {
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('token_version')) {
     await db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!colNames.has('is_admin')) {
+    await db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!colNames.has('signup_ip')) {
+    await db.exec("ALTER TABLE users ADD COLUMN signup_ip TEXT NOT NULL DEFAULT ''");
+  }
+  if (!colNames.has('last_ip')) {
+    await db.exec("ALTER TABLE users ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''");
   }
 
   // 2) One-time surgical purge of legacy seeded demo accounts (only if still using demo password)

@@ -76,6 +76,8 @@ const config = {
   tursoAuthToken: (process.env.TURSO_AUTH_TOKEN || '').trim(),
   jwtSecret: resolveJwtSecret(),
   tokenTtlSeconds: 60 * 60 * 24 * 7, // 7 days
+  adminEmail: (process.env.ADMIN_EMAIL || 'admin@barter.app').trim().toLowerCase(),
+  adminPassword: (process.env.ADMIN_PASSWORD || '').trim(),
   isVercel: IS_VERCEL,
   isProduction: IS_PRODUCTION,
 };

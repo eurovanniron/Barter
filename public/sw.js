@@ -1,4 +1,4 @@
-const CACHE_NAME = 'barter-pwa-v6';
+const CACHE_NAME = 'barter-pwa-v7';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',

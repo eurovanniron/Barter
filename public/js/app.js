@@ -11,10 +11,12 @@ import { renderTeams } from './views/teams.js';
 import { renderCompetitions } from './views/competitions.js';
 import { renderChat } from './views/chat.js';
 import { renderProfile } from './views/profile.js';
+import { renderReviews } from './views/reviews.js';
+import { renderAdmin } from './views/admin.js';
 
 const PROTECTED_ROUTES = new Set(['/dashboard', '/explore', '/barters', '/chat', '/profile']);
-const RAIL_ROUTES = new Set(['/dashboard', '/explore', '/barters', '/teams', '/competitions', '/chat', '/profile']);
-const RIGHT_RAIL_ROUTES = new Set(['/dashboard', '/explore', '/barters', '/teams', '/competitions']);
+const RAIL_ROUTES = new Set(['/dashboard', '/explore', '/barters', '/teams', '/competitions', '/chat', '/profile', '/reviews']);
+const RIGHT_RAIL_ROUTES = new Set(['/dashboard', '/explore', '/barters', '/teams', '/competitions', '/reviews']);
 
 const state = {
   user: null,
@@ -29,6 +31,54 @@ let eventSource = null;
 let pollTimer = null;
 let pageListeners = new Map();
 let deferredInstallPrompt = null;
+let lastTrackedPath = '';
+let lastTrackedAt = 0;
+
+function getVisitorId() {
+  try {
+    let vid = localStorage.getItem('barter_vid');
+    if (!vid) {
+      vid =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem('barter_vid', vid);
+    }
+    return vid;
+  } catch {
+    return '';
+  }
+}
+
+function detectClientPlatform() {
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/.test(ua) && !window.MSStream) return 'ios';
+  if (/Android/i.test(ua)) return 'android';
+  if (/Mobile|Tablet/i.test(ua)) return 'mobile';
+  return 'desktop';
+}
+
+function trackPageView(path) {
+  if (!path || path.startsWith('/admin')) return;
+  const now = Date.now();
+  if (path === lastTrackedPath && now - lastTrackedAt < 2000) return;
+  lastTrackedPath = path;
+  lastTrackedAt = now;
+  api.trackView({
+    path,
+    visitorId: getVisitorId(),
+    referrer: document.referrer || '',
+  });
+}
+
+function trackAppDownload(eventType, source = 'web', platformOverride = '') {
+  api.trackDownload({
+    visitorId: getVisitorId(),
+    eventType,
+    source,
+    platform: platformOverride || detectClientPlatform(),
+  });
+}
 
 function isAppInstalled() {
   return (
@@ -45,6 +95,12 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 window.addEventListener('appinstalled', () => {
   deferredInstallPrompt = null;
+  trackAppDownload('install', 'browser_event');
+  try {
+    localStorage.setItem('barter_install_tracked', '1');
+  } catch {
+    // ignore
+  }
   showToast('Barter Mobile App installed!', 'success');
   renderShell();
 });
@@ -61,8 +117,11 @@ window.addEventListener('online', () => {
   }
 });
 
-function promptInstallApp() {
+function promptInstallApp(source = 'button') {
   const installed = isAppInstalled();
+  if (!installed) {
+    trackAppDownload('modal_open', source);
+  }
   const triggerNative = async () => {
     if (!deferredInstallPrompt) return false;
     try {
@@ -70,7 +129,16 @@ function promptInstallApp() {
       const choice = await deferredInstallPrompt.userChoice;
       deferredInstallPrompt = null;
       renderShell();
-      return choice?.outcome === 'accepted';
+      if (choice?.outcome === 'accepted') {
+        trackAppDownload('prompt_accepted', source);
+        try {
+          localStorage.setItem('barter_install_tracked', '1');
+        } catch {
+          // ignore
+        }
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -80,6 +148,14 @@ function promptInstallApp() {
     hasNativePrompt: Boolean(deferredInstallPrompt),
     isInstalled: installed,
     onNativeInstall: triggerNative,
+    onManualConfirm: (platform) => {
+      trackAppDownload('manual_confirm', source, platform);
+      try {
+        localStorage.setItem('barter_install_tracked', '1');
+      } catch {
+        // ignore
+      }
+    },
   });
 }
 
@@ -201,12 +277,14 @@ function navItemsForUser() {
       { path: '/teams', label: 'Teams', icon: 'users' },
       { path: '/competitions', label: 'Competitions', icon: 'trophy' },
       { path: '/chat', label: 'Chat', icon: 'message', badge: state.counts.unreadMessages },
+      { path: '/reviews', label: 'Reviews', icon: 'star' },
     ];
   }
   return [
     { path: '/', label: 'Home', icon: 'home' },
     { path: '/teams', label: 'Teams', icon: 'users' },
     { path: '/competitions', label: 'Competitions', icon: 'trophy' },
+    { path: '/reviews', label: 'Reviews', icon: 'star' },
   ];
 }
 
@@ -492,6 +570,8 @@ function renderShell() {
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center">
         <strong style="color:var(--text-primary)">Barter</strong>
         <span>• Cashless Peer-to-Peer Skill Exchange</span>
+        <a class="btn btn-ghost btn-sm" href="/reviews" data-link style="padding:4px 10px;min-height:auto;font-size:0.78rem">${icon('star')} Reviews</a>
+        <a class="btn btn-ghost btn-sm" href="/admin" data-link style="padding:4px 10px;min-height:auto;font-size:0.78rem">${icon('shield')} Admin</a>
         ${
           !isAppInstalled()
             ? `<button type="button" class="btn btn-ghost btn-sm hide-when-installed" data-install-app style="padding:4px 10px;min-height:auto;font-size:0.78rem">${icon('download')} Download App</button>`
@@ -709,6 +789,7 @@ async function renderCurrentRoute() {
 
   renderShell();
   window.scrollTo({ top: 0, behavior: 'instant' });
+  trackPageView(path);
 
   let mountTarget = pageRoot;
   if (showRails) {
@@ -766,6 +847,14 @@ async function renderCurrentRoute() {
       document.title = 'Profile — Barter';
       await renderProfile(mountTarget, ctx);
       break;
+    case '/reviews':
+      document.title = 'Client Reviews — Barter';
+      await renderReviews(mountTarget, ctx);
+      break;
+    case '/admin':
+      document.title = 'Admin Panel — Barter';
+      await renderAdmin(mountTarget, ctx);
+      break;
     default:
       document.title = 'Page Not Found — Barter';
       mountTarget.innerHTML = `
@@ -787,6 +876,16 @@ async function bootstrap() {
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
   await Promise.all([refreshSession(), loadPulse()]);
+  if (isAppInstalled()) {
+    try {
+      if (!localStorage.getItem('barter_install_tracked')) {
+        trackAppDownload('standalone_launch', 'pwa');
+        localStorage.setItem('barter_install_tracked', '1');
+      }
+    } catch {
+      // ignore
+    }
+  }
   if (state.user) connectEvents();
   await renderCurrentRoute();
 }

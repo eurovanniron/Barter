@@ -19,6 +19,8 @@ const competitionRoutes = require('./routes/competitions');
 const chatRoutes = require('./routes/chat');
 const reviewRoutes = require('./routes/reviews');
 const notificationRoutes = require('./routes/notifications');
+const analyticsRoutes = require('./routes/analytics');
+const adminRoutes = require('./routes/admin');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -231,6 +233,82 @@ async function handleApiRequest(req, res, url) {
   }
   if (method === 'GET' && pathname === '/api/pulse') {
     return userRoutes.handleCampusPulse(req, res);
+  }
+
+  // Public Analytics Tracking (Website Views & App Downloads)
+  if (method === 'POST' && pathname === '/api/track/view') {
+    rateLimit.check(req, 'track-view', { maxRequests: 120, windowMs: 60_000 });
+    return analyticsRoutes.handleTrackView(req, res);
+  }
+  if (method === 'POST' && pathname === '/api/track/download') {
+    rateLimit.check(req, 'track-dl', { maxRequests: 30, windowMs: 60_000 });
+    return analyticsRoutes.handleTrackDownload(req, res);
+  }
+
+  // Public Client Reviews (Platform Reviews)
+  if (method === 'GET' && pathname === '/api/site-reviews') {
+    return analyticsRoutes.handleListSiteReviews(req, res, url);
+  }
+  if (method === 'POST' && pathname === '/api/site-reviews') {
+    rateLimit.check(req, 'site-review', { maxRequests: 10, windowMs: 15 * 60_000 });
+    return analyticsRoutes.handleCreateSiteReview(req, res);
+  }
+
+  // Admin Panel API
+  if (method === 'GET' && pathname === '/api/admin/auth/status') {
+    return adminRoutes.handleAdminAuthStatus(req, res);
+  }
+  if (method === 'POST' && pathname === '/api/admin/auth/setup') {
+    rateLimit.check(req, 'admin-auth', { maxRequests: 10, windowMs: 15 * 60_000 });
+    return adminRoutes.handleAdminSetup(req, res);
+  }
+  if (method === 'POST' && pathname === '/api/admin/auth/login') {
+    rateLimit.check(req, 'admin-auth', { maxRequests: 15, windowMs: 15 * 60_000 });
+    return adminRoutes.handleAdminLogin(req, res);
+  }
+  if (method === 'POST' && pathname === '/api/admin/auth/logout') {
+    return adminRoutes.handleAdminLogout(req, res);
+  }
+  if (method === 'PUT' && pathname === '/api/admin/auth/password') {
+    rateLimit.check(req, 'admin-pass', { maxRequests: 10, windowMs: 15 * 60_000 });
+    return adminRoutes.handleAdminChangePassword(req, res);
+  }
+  if (method === 'PUT' && pathname === '/api/admin/baseline') {
+    return adminRoutes.handleUpdateBaseline(req, res);
+  }
+  if (method === 'GET' && pathname === '/api/admin/overview') {
+    return adminRoutes.handleAdminOverview(req, res, url);
+  }
+  if (method === 'GET' && pathname === '/api/admin/views') {
+    return adminRoutes.handleAdminViews(req, res, url);
+  }
+  if (method === 'GET' && pathname === '/api/admin/downloads') {
+    return adminRoutes.handleAdminDownloads(req, res, url);
+  }
+  if (method === 'GET' && pathname === '/api/admin/users') {
+    return adminRoutes.handleAdminUsers(req, res, url);
+  }
+  if (method === 'GET' && pathname === '/api/admin/ips') {
+    return adminRoutes.handleAdminIps(req, res, url);
+  }
+  let adminMatch = pathname.match(/^\/api\/admin\/ips\/(.+)$/);
+  if (method === 'GET' && adminMatch) {
+    return adminRoutes.handleAdminIpDetail(req, res, adminMatch[1]);
+  }
+  if (method === 'GET' && pathname === '/api/admin/reviews') {
+    return adminRoutes.handleAdminListReviews(req, res, url);
+  }
+  adminMatch = pathname.match(/^\/api\/admin\/reviews\/(\d+)\/reply$/);
+  if (method === 'POST' && adminMatch) {
+    return adminRoutes.handleAdminReplyReview(req, res, adminMatch[1]);
+  }
+  adminMatch = pathname.match(/^\/api\/admin\/reviews\/(\d+)\/status$/);
+  if (method === 'PATCH' && adminMatch) {
+    return adminRoutes.handleAdminReviewStatus(req, res, adminMatch[1]);
+  }
+  adminMatch = pathname.match(/^\/api\/admin\/reviews\/(\d+)$/);
+  if (method === 'DELETE' && adminMatch) {
+    return adminRoutes.handleAdminDeleteReview(req, res, adminMatch[1]);
   }
 
   // Real-time SSE stream

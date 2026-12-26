@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { icon } from '../icons.js';
-import { esc, shortUni, renderAvatar } from '../ui.js';
+import { esc, shortUni, renderAvatar, renderStars } from '../ui.js';
+import { renderClientReviewCard } from './reviews.js';
 
 const STARTER_SKILLS = [
   'UI/UX Design',
@@ -17,12 +18,17 @@ export async function renderLanding(container, ctx) {
   let stats = { students: 0, skillsListed: 0, activeSwaps: 0, openTeams: 0, competitions: 0 };
   let featured = [];
   let popularSkills = STARTER_SKILLS.slice(0, 7);
+  let reviewData = { summary: { total: 0, avgRating: 0 }, reviews: [] };
 
   try {
-    const data = await api.stats();
+    const [data, revRes] = await Promise.all([
+      api.stats(),
+      api.listSiteReviews(6).catch(() => ({ summary: { total: 0, avgRating: 0 }, reviews: [] })),
+    ]);
     if (data.stats) stats = data.stats;
     featured = data.featuredPeers || [];
     if (data.popularSkills?.length) popularSkills = data.popularSkills.slice(0, 7);
+    if (revRes) reviewData = revRes;
   } catch {
     // keep clean defaults on transient network error
   }
@@ -218,6 +224,35 @@ export async function renderLanding(container, ctx) {
           </article>
         </div>
 
+        <div class="section-block" style="padding:36px 0 8px">
+          <div class="section-bar" style="margin-bottom:14px;flex-wrap:wrap">
+            <div>
+              <h2 style="margin:0;font-size:1.3rem">Client Reviews ${reviewData.summary.total ? `<span style="color:var(--accent)">★ ${reviewData.summary.avgRating.toFixed(1)}</span>` : ''}</h2>
+              <p style="margin:4px 0 0;font-size:0.86rem;color:var(--text-secondary)">
+                Real feedback from Barter visitors &amp; students — with direct replies from our admin team.
+              </p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <a class="btn btn-primary btn-sm" href="/reviews" data-link>${icon('star')} Write a Review</a>
+              ${reviewData.reviews.length ? `<a class="btn btn-ghost btn-sm" href="/reviews" data-link>View All (${reviewData.summary.total}) ${icon('arrowRight')}</a>` : ''}
+            </div>
+          </div>
+
+          ${
+            reviewData.reviews.length
+              ? `<div class="cards-grid">
+                   ${reviewData.reviews.slice(0, 3).map((r) => renderClientReviewCard(r)).join('')}
+                 </div>`
+              : `<div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;padding:18px 20px">
+                   <div>
+                     <div style="font-weight:800;font-size:0.98rem">${renderStars(5)} Share your Barter experience</div>
+                     <div style="font-size:0.84rem;color:var(--text-secondary);margin-top:2px">Be the first client to leave a review and get a direct response from the Barter Admin team.</div>
+                   </div>
+                   <a class="btn btn-primary btn-sm" href="/reviews" data-link>${icon('sparkles')} Leave First Review</a>
+                 </div>`
+          }
+        </div>
+
         <div class="cta-banner">
           <div>
             <h2>Ready to swap?</h2>
@@ -295,6 +330,6 @@ export async function renderLanding(container, ctx) {
     renderPreview();
   }
 
-  container.querySelector('#heroDownloadAppBtn')?.addEventListener('click', () => ctx.promptInstallApp());
-  container.querySelector('#ctaDownloadAppBtn')?.addEventListener('click', () => ctx.promptInstallApp());
+  container.querySelector('#heroDownloadAppBtn')?.addEventListener('click', () => ctx.promptInstallApp('hero'));
+  container.querySelector('#ctaDownloadAppBtn')?.addEventListener('click', () => ctx.promptInstallApp('cta'));
 }

@@ -237,7 +237,7 @@ export async function shareContent({ title, text, url }) {
 }
 
 /* ---------- Mobile App Download / Install Modal (PWA) ---------- */
-export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInstall }) {
+export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInstall, onManualConfirm }) {
   const ua = navigator.userAgent || '';
   const isIOS = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
   let activeGuide = isIOS ? 'ios' : 'android';
@@ -273,7 +273,12 @@ export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInst
         <div id="installGuideContent"></div>
       </div>
 
-      <div style="display:flex;justify-content:flex-end">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        ${
+          !isInstalled && !hasNativePrompt
+            ? `<button type="button" class="btn btn-secondary btn-sm" id="confirmManualInstallBtn">${icon('check')} I Installed It</button>`
+            : '<span></span>'
+        }
         <button type="button" class="btn btn-ghost btn-sm" data-close-modal>Close</button>
       </div>
     `,
@@ -324,6 +329,12 @@ export function openInstallAppModal({ hasNativePrompt, isInstalled, onNativeInst
         } catch {
           btn.disabled = false;
         }
+      });
+
+      dialog.querySelector('#confirmManualInstallBtn')?.addEventListener('click', () => {
+        if (typeof onManualConfirm === 'function') onManualConfirm(activeGuide);
+        closeModal();
+        showToast('Awesome! Welcome to the Barter App.', 'success');
       });
     },
   });

@@ -108,4 +108,50 @@ export const api = {
   listNotifications: () => request('/api/notifications'),
   markNotificationRead: (id) => request(`/api/notifications/${id}/read`, { method: 'POST' }),
   markAllNotificationsRead: () => request('/api/notifications/read-all', { method: 'POST' }),
+
+  // Analytics Tracking (keepalive fire-and-forget friendly)
+  trackView: (payload) =>
+    fetch('/api/track/view', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {}),
+  trackDownload: (payload) =>
+    fetch('/api/track/download', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {}),
+
+  // Public Client Reviews
+  listSiteReviews: (limit = 50) => request(`/api/site-reviews?limit=${encodeURIComponent(limit)}`),
+  createSiteReview: (payload) => request('/api/site-reviews', { method: 'POST', body: payload }),
+
+  // Admin Panel
+  adminStatus: () => request('/api/admin/auth/status'),
+  adminSetup: (payload) => request('/api/admin/auth/setup', { method: 'POST', body: payload }),
+  adminLogin: (payload) => request('/api/admin/auth/login', { method: 'POST', body: payload }),
+  adminLogout: () => request('/api/admin/auth/logout', { method: 'POST' }),
+  adminChangePassword: (payload) => request('/api/admin/auth/password', { method: 'PUT', body: payload }),
+  adminUpdateBaseline: (payload) => request('/api/admin/baseline', { method: 'PUT', body: payload }),
+  adminOverview: (days = 14) => request(`/api/admin/overview?days=${encodeURIComponent(days)}`),
+  adminViews: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    });
+    return request(`/api/admin/views${qs.toString() ? `?${qs.toString()}` : ''}`);
+  },
+  adminDownloads: (limit = 100) => request(`/api/admin/downloads?limit=${encodeURIComponent(limit)}`),
+  adminUsers: (q = '') => request(q ? `/api/admin/users?q=${encodeURIComponent(q)}` : '/api/admin/users'),
+  adminIps: (q = '') => request(q ? `/api/admin/ips?q=${encodeURIComponent(q)}` : '/api/admin/ips'),
+  adminIpDetail: (ip) => request(`/api/admin/ips/${encodeURIComponent(ip)}`),
+  adminReviews: (filter = 'all') => request(`/api/admin/reviews?filter=${encodeURIComponent(filter)}`),
+  adminReplyReview: (id, payload) => request(`/api/admin/reviews/${id}/reply`, { method: 'POST', body: payload }),
+  adminReviewStatus: (id, status) => request(`/api/admin/reviews/${id}/status`, { method: 'PATCH', body: { status } }),
+  adminDeleteReview: (id) => request(`/api/admin/reviews/${id}`, { method: 'DELETE' }),
 };

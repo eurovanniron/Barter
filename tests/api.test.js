@@ -570,6 +570,258 @@ test('Security & Edge Cases: duplicate barter, double-complete, schedule, team c
   assert.equal((await req('/%E0%A4%A')).status, 400);
 });
 
+test('Admin Panel: setup/auth, view & daily history tracking, app downloads, IP tracker, client reviews & admin replies', async () => {
+  // Unauthenticated admin access is rejected
+  assert.equal((await req('/api/admin/overview')).status, 401);
+
+  const statusBefore = await req('/api/admin/auth/status');
+  assert.equal(statusBefore.status, 200);
+  assert.equal(statusBefore.data.authenticated, false);
+  assert.equal(statusBefore.data.needsSetup, true);
+
+  // First-time Admin setup
+  const setup = await req('/api/admin/auth/setup', {
+    method: 'POST',
+    body: { email: 'owner@barter.app', password: 'AdminPassword123!' },
+  });
+  assert.equal(setup.status, 201);
+  assert.ok(setup.data.token);
+  const adminToken1 = setup.data.token;
+
+  // Duplicate setup rejected
+  const dupSetup = await req('/api/admin/auth/setup', {
+    method: 'POST',
+    body: { email: 'hacker@barter.app', password: 'AdminPassword123!' },
+  });
+  assert.equal(dupSetup.status, 409);
+
+  // Bad login rejected
+  const badLogin = await req('/api/admin/auth/login', {
+    method: 'POST',
+    body: { email: 'owner@barter.app', password: 'WrongPassword!' },
+  });
+  assert.equal(badLogin.status, 401);
+
+  // Valid login succeeds
+  const goodLogin = await req('/api/admin/auth/login', {
+    method: 'POST',
+    body: { email: 'owner@barter.app', password: 'AdminPassword123!' },
+  });
+  assert.equal(goodLogin.status, 200);
+
+  // Track website views from distinct IPs & devices
+  const v1 = await req('/api/track/view', {
+    method: 'POST',
+    headers: {
+      'X-Forwarded-For': '103.112.45.10',
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
+      'x-vercel-ip-country': 'BD',
+      'x-vercel-ip-city': 'Dhaka',
+    },
+    body: { path: '/', visitorId: 'vis-1', referrer: 'https://google.com' },
+  });
+  assert.equal(v1.status, 201);
+
+  const v2 = await req('/api/track/view', {
+    method: 'POST',
+    headers: {
+      'X-Forwarded-For': '103.112.45.10',
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
+    },
+    body: { path: '/teams', visitorId: 'vis-1' },
+  });
+  assert.equal(v2.status, 201);
+
+  const v3 = await req('/api/track/view', {
+    method: 'POST',
+    headers: {
+      'X-Forwarded-For': '203.76.118.22',
+      'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1',
+    },
+    body: { path: '/reviews', visitorId: 'vis-2' },
+  });
+  assert.equal(v3.status, 201);
+
+  // Admin path views are skipped
+  const skipped = await req('/api/track/view', {
+    method: 'POST',
+    body: { path: '/admin', visitorId: 'vis-admin' },
+  });
+  assert.equal(skipped.status, 200);
+  assert.equal(skipped.data.skipped, true);
+
+  // Track app downloads (modal open + confirmed install)
+  const dlClick = await req('/api/track/download', {
+    method: 'POST',
+    headers: { 'X-Forwarded-For': '103.112.45.10' },
+    body: { visitorId: 'vis-1', eventType: 'modal_open', platform: 'android', source: 'hero' },
+  });
+  assert.equal(dlClick.status, 201);
+
+  const dlInstall = await req('/api/track/download', {
+    method: 'POST',
+    headers: { 'X-Forwarded-For': '103.112.45.10' },
+    body: { visitorId: 'vis-1', eventType: 'install', platform: 'android', source: 'browser_event' },
+  });
+  assert.equal(dlInstall.status, 201);
+
+  // Register a new user with IP captured
+  const regClient = await req('/api/auth/register', {
+    method: 'POST',
+    headers: { 'X-Forwarded-For': '103.112.45.10' },
+    body: {
+      fullName: 'Tanvir Client',
+      email: 'tanvir.client@du.ac.bd',
+      password: 'Password123!',
+      university: 'DU',
+    },
+  });
+  assert.equal(regClient.status, 201);
+  const clientToken = regClient.data.token;
+
+  // Submit a guest client review AND a logged-in client review
+  const guestRev = await req('/api/site-reviews', {
+    method: 'POST',
+    headers: { 'X-Forwarded-For': '203.76.118.22' },
+    body: {
+      name: 'Farhana Visitor',
+      role: 'NSU Student',
+      rating: 5,
+      comment: 'Super helpful platform for exchanging UI/UX and coding skills!',
+    },
+  });
+  assert.equal(guestRev.status, 201);
+
+  const userRev = await req('/api/site-reviews', {
+    method: 'POST',
+    token: clientToken,
+    headers: { 'X-Forwarded-For': '103.112.45.10' },
+    body: {
+      rating: 4,
+      comment: 'Great cashless skill swap experience, would love dark mode on mobile too.',
+    },
+  });
+  assert.equal(userRev.status, 201);
+  const userRevId = userRev.data.review.id;
+
+  // Admin replies to logged-in client's review
+  const replyRes = await req(`/api/admin/reviews/${userRevId}/reply`, {
+    method: 'POST',
+    headers: { 'X-Admin-Token': adminToken1 },
+    body: { reply: 'Thanks Tanvir! You can already pick from 6 dark themes inside Profile Settings.' },
+  });
+  assert.equal(replyRes.status, 200);
+  assert.match(replyRes.data.review.adminReply, /6 dark themes/);
+
+  // Public site-reviews endpoint now includes the admin reply
+  const pubReviews = await req('/api/site-reviews');
+  assert.equal(pubReviews.status, 200);
+  assert.equal(pubReviews.data.summary.total, 2);
+  assert.equal(pubReviews.data.summary.repliedCount, 1);
+  const repliedItem = pubReviews.data.reviews.find((r) => r.id === userRevId);
+  assert.ok(repliedItem.adminReply.includes('6 dark themes'));
+
+  // Logged-in reviewer received an in-app notification about the admin reply
+  const clientNotifs = await req('/api/notifications', { token: clientToken });
+  assert.equal(clientNotifs.status, 200);
+  assert.ok(clientNotifs.data.notifications.some((n) => n.type === 'review_reply'));
+
+  // Historical baseline update adds prior days views & downloads to all-time KPIs
+  const baseUpd = await req('/api/admin/baseline', {
+    method: 'PUT',
+    headers: { 'X-Admin-Token': adminToken1 },
+    body: { views: 250, downloads: 12, note: 'Prior week traffic' },
+  });
+  assert.equal(baseUpd.status, 200);
+
+  // Admin Overview KPIs & daily series
+  const overview = await req('/api/admin/overview?days=7', {
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(overview.status, 200);
+  assert.equal(overview.data.kpis.trackedViews, 3);
+  assert.equal(overview.data.kpis.totalViews, 253);
+  assert.equal(overview.data.kpis.uniqueIps, 2);
+  assert.equal(overview.data.kpis.confirmedInstalls, 1);
+  assert.equal(overview.data.kpis.totalDownloads, 13);
+  assert.equal(overview.data.kpis.downloadClicks, 1);
+  assert.ok(overview.data.kpis.totalProfiles >= 3);
+  assert.equal(overview.data.kpis.totalReviews, 2);
+  assert.equal(overview.data.kpis.unansweredReviews, 1);
+  assert.equal(overview.data.dailySeries.length, 7);
+
+  // Admin Views & Daily Log
+  const viewsRes = await req('/api/admin/views?days=7', {
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(viewsRes.status, 200);
+  assert.equal(viewsRes.data.total, 3);
+  assert.ok(viewsRes.data.daily.length >= 1);
+
+  // Admin Downloads
+  const dlRes = await req('/api/admin/downloads', {
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.data.summary.confirmedInstalls, 1);
+
+  // Admin Profiles with IPs
+  const usersRes = await req('/api/admin/users?q=103.112.45.10', {
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(usersRes.status, 200);
+  assert.equal(usersRes.data.users.length, 1);
+  assert.equal(usersRes.data.users[0].signupIp, '103.112.45.10');
+
+  // Admin IP Tracker & IP Drilldown
+  const ipsRes = await req('/api/admin/ips', {
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(ipsRes.status, 200);
+  const ipEntry = ipsRes.data.ips.find((x) => x.ipAddress === '103.112.45.10');
+  assert.ok(ipEntry);
+  assert.equal(ipEntry.views, 2);
+  assert.equal(ipEntry.installs, 1);
+  assert.equal(ipEntry.users.length, 1);
+
+  const ipDetail = await req('/api/admin/ips/103.112.45.10', {
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(ipDetail.status, 200);
+  assert.equal(ipDetail.data.views.length, 2);
+  assert.equal(ipDetail.data.downloads.length, 2);
+  assert.equal(ipDetail.data.users.length, 1);
+  assert.equal(ipDetail.data.reviews.length, 1);
+
+  // Admin hide & delete review
+  const hideRes = await req(`/api/admin/reviews/${guestRev.data.review.id}/status`, {
+    method: 'PATCH',
+    headers: { 'X-Admin-Token': adminToken1 },
+    body: { status: 'hidden' },
+  });
+  assert.equal(hideRes.status, 200);
+  const pubAfterHide = await req('/api/site-reviews');
+  assert.equal(pubAfterHide.data.summary.total, 1);
+
+  const delRev = await req(`/api/admin/reviews/${guestRev.data.review.id}`, {
+    method: 'DELETE',
+    headers: { 'X-Admin-Token': adminToken1 },
+  });
+  assert.equal(delRev.status, 200);
+
+  // Admin password change rotates token version & revokes old admin token
+  const passRes = await req('/api/admin/auth/password', {
+    method: 'PUT',
+    headers: { 'X-Admin-Token': adminToken1 },
+    body: { currentPassword: 'AdminPassword123!', newPassword: 'NewAdminPassword456!' },
+  });
+  assert.equal(passRes.status, 200);
+  assert.ok(passRes.data.token);
+
+  assert.equal((await req('/api/admin/overview', { headers: { 'X-Admin-Token': adminToken1 } })).status, 401);
+  assert.equal((await req('/api/admin/overview', { headers: { 'X-Admin-Token': passRes.data.token } })).status, 200);
+});
+
 test('Surgical one-time migration upgrades legacy DB & purges seeded demo users while preserving real users', async () => {
   const legacyDb = new LocalSqliteClient(':memory:');
   // Simulate pre-v2.1 schema without token_version or app_meta
